@@ -338,10 +338,18 @@ second delivery is rejected as multiple assessments. An invalid later delivery
 clears the earlier one. A fixable verdict-field error blocks the stop once so
 the reviewer can correct it. Reports delivered directly in a forked Skill PostToolUse
 result are captured there. Either way, the four reports are stored with role,
-agent/tool identity and content hashes. The Python composer
+agent/tool identity and content hashes. An authenticated delivery that is
+rejected (empty or invalid report, conflicting assessments, wrong target, or a
+check failing at adoption) persists its reason under
+`rejected-deliveries/<agent>.json`; the record is cleared when that agent
+later delivers a report that is captured. The Python composer
 copies all report text unchanged, lists dissent and labels the scorer output
 separately. It exports the role reports and a provenance manifest beside the
-review. Missing reports prevent composition; recording review and host
+review. Missing reports prevent composition — the compose error names, per
+missing role, whether no reviewer launch was recorded, the launched agent has
+not delivered yet, or its delivery was rejected (with the reason). Leftover
+buffers and rejection records are removed when composition completes.
+Recording review and host
 validation check the final file, sources, hashes and numeric decision. Handoff
 includes those provenance/source files. This does not judge report quality;
 the delivery-content gate and independent accuracy evaluation remain separate.

@@ -833,3 +833,26 @@ def test_active_rejects_a_session_record_without_an_owner_field(target):
     session_path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="Invalid review session record"):
         composition.active(root, root / "tmp/review-composition" / key)
+
+
+def test_rejected_buffered_adoption_is_named_by_compose(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session = root / "tmp/review-composition" / key / started["session_id"]
+    for role in composition.ROLES[:-1]:
+        composition.capture(reports[role])
+    # A heading-less report with a valid verdict passes the buffer-time check but
+    # must fail adoption (the scope check requires exactly one assigned heading).
+    launch, stop = interactive(reports["architecture"])
+    headingless = stop["last_assistant_message"].split("\n", 1)[1]
+    composition.capture({**stop, "last_assistant_message": headingless})
+    assert (session / "pending-deliveries" / (key + "-architecture.json")).is_file()
+    with pytest.raises(ValueError):
+        composition.capture(launch)
+    rejected = session / "rejected-deliveries" / (key + "-architecture.json")
+    assert rejected.is_file()
+    with pytest.raises(ValueError, match="Missing regular input") as error:
+        composition.compose(root, key)
+    message = str(error.value)
+    assert "architecture" in message
+    assert "rejected" in message

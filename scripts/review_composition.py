@@ -415,8 +415,14 @@ def capture(event):
                 delivery = json.loads(regular(root, buffered).read_text())
                 buffered.unlink()
                 if delivery.get("agent_id") == agent:
-                    adopt(root, directory, session, key, launch, agent, delivery.get("session_id"),
-                          delivery.get("last_assistant_message"), bool(delivery.get("stop_hook_active")))
+                    rejected = path.parent.parent / "rejected-deliveries" / f"{agent}.json"
+                    try:
+                        adopt(root, directory, session, key, launch, agent, delivery.get("session_id"),
+                              delivery.get("last_assistant_message"), bool(delivery.get("stop_hook_active")))
+                        rejected.unlink(missing_ok=True)
+                    except (ValueError, OSError) as error:
+                        reject(rejected, agent, error)
+                        raise
                     return f"Review composition: the {role} report for {key} was delivered and captured."
             return (f"Review composition: the {role} report for {key} is pending. It is captured when "
                     "the forked reviewer delivers it. Wait for all four reviewer reports before compose. "
