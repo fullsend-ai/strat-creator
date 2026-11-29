@@ -205,6 +205,9 @@ capture is required; standalone Skill text without the plugin is insufficient.
 In an interactive session a Skill call may return only a launch receipt; the
 hook records that reviewer and captures its report when the fork delivers it.
 Wait until all four reports have been delivered before Step 7.
+If compose reports a missing role, its message names the launched reviewer agent and
+whether that agent's delivery was rejected (with the reason) or never arrived —
+inspect that before assuming a hook failure or re-running reviewers.
 Run begin in its own Bash call; do not launch two begin sessions in one call.
 Do not substitute transcripts, earlier scorer feedback or invented reports.
 

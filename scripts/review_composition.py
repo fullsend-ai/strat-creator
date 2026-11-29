@@ -49,6 +49,11 @@ def save(path, value):
     temporary.replace(path)
 
 
+def reject(path, agent, reason):
+    """Persist why an authenticated reviewer delivery was refused, so compose can name it."""
+    save(path, {"agent_id": agent, "reason": str(reason)})
+
+
 @contextmanager
 def locked(root, key):
     if not is_strategy_key(key):
@@ -161,8 +166,9 @@ def active(root, directory):
     session = json.loads(regular(root, path).read_text())
     if (not isinstance(session, dict) or session.get("session_id") != pointer["session_id"]
             or not isinstance(session.get("inputs"), dict) or not isinstance(session.get("complete"), bool)
-            or (session.get("owner") is not None and (not isinstance(session["owner"], dict)
-                                                      or not isinstance(session["owner"].get("session_id"), str)))):
+            or "owner" not in session
+            or (session["owner"] is not None and (not isinstance(session["owner"], dict)
+                                                  or not isinstance(session["owner"].get("session_id"), str)))):
         raise ValueError("Invalid review session record")
     return path, session
 
@@ -250,9 +256,16 @@ def deliver(event):
     buffering = False
     for pointer in sorted(base.glob("*/active.json")):
         key = pointer.parent.name
-        if not TARGET.fullmatch(key):
+        if not is_strategy_key(key):
             continue
-        with locked(root, key) as directory:
+        try:
+            lock = locked(root, key)
+            directory = lock.__enter__()
+        except (ValueError, OSError):
+            # One damaged key (a symlinked or unreadable lock path) must not stop
+            # delivery for the others.
+            continue
+        try:
             try:
                 _, session = active(root, directory)
             except (ValueError, OSError):
@@ -266,11 +279,13 @@ def deliver(event):
                 # Nothing is trusted yet: every other check runs when the launch arrives.
                 if session["owner"] and event.get("session_id") == session["owner"]["session_id"]:
                     buffered = directory / session["session_id"] / "pending-deliveries" / f"{agent}.json"
+                    rejected = directory / session["session_id"] / "rejected-deliveries" / f"{agent}.json"
                     buffering = True
                     if usable and not defect and claimed and key not in claimed:
                         # An authenticated later delivery claims another target: it can never be
                         # adopted here, and it must not leave the earlier buffered report standing.
                         buffered.unlink(missing_ok=True)
+                        reject(rejected, agent, "the delivered assessment names another target")
                     elif usable and not defect:
                         if buffered.is_file() and not redelivery:
                             earlier = json.loads(regular(root, buffered).read_text())
@@ -278,16 +293,40 @@ def deliver(event):
                                 # Same rule as store(): only a stop-hook continuation replaces
                                 # a reviewer's earlier delivery; fail closed on a second assessment.
                                 buffered.unlink()
+                                reject(rejected, agent, "multiple different assessments for one role")
                                 raise ValueError("Multiple different assessments for one role/session")
                         save(buffered, {"agent_id": agent, "session_id": event["session_id"],
                                         "stop_hook_active": redelivery,
                                         "last_assistant_message": report})
-                    elif buffered.is_file():
-                        # An authenticated empty or invalid later delivery invalidates the earlier buffered one.
-                        buffered.unlink()
+                        rejected.unlink(missing_ok=True)
+                    elif not usable or defect:
+                        # An authenticated empty or invalid later delivery invalidates the earlier
+                        # buffered one and records why this agent never filled its role.
+                        buffered.unlink(missing_ok=True)
+                        reject(rejected, agent, defect or "the delivered report text is empty")
                 continue
             launch = json.loads(regular(root, launch_path).read_text())
-            adopt(root, directory, session, key, launch, agent, event.get("session_id"), report, redelivery)
+            if launch.get("captured"):
+                # The report already arrived in the Skill result; this stop needs no action.
+                continue
+            adopted = False
+            if session["owner"] and event.get("session_id") == session["owner"]["session_id"]:
+                rejected = directory / session["session_id"] / "rejected-deliveries" / f"{agent}.json"
+                try:
+                    adopt(root, directory, session, key, launch, agent, event.get("session_id"),
+                          report, redelivery)
+                    rejected.unlink(missing_ok=True)
+                except (ValueError, OSError) as error:
+                    reject(rejected, agent, error)
+                    raise
+            else:
+                adopt(root, directory, session, key, launch, agent, event.get("session_id"),
+                      report, redelivery)
+            adopted = True
+        finally:
+            lock.__exit__(None, None, None)
+        if adopted:
+            # The delivery was adopted under its launch; no other key can claim it.
             return
     if defect and buffering:
         raise defect
@@ -349,9 +388,11 @@ def capture(event):
                 or response.get("status") != "forked" or not response.get("agentId")
                 or response.get("commandName", "").split(":")[-1] != skill):
             raise ValueError("No successful forked Skill receipt")
-        report = response.get("result")
-        if not isinstance(report, str):
-            raise ValueError("Missing delivered report text")
+        result = response.get("result")
+        # A forked Skill call may return no result at all: the receipt alone is the
+        # launch, and the report arrives at SubagentStop. An empty or missing result
+        # is a pending launch, not a hard failure.
+        report = result if isinstance(result, str) else ""
         role = matching[0]
         if not report.startswith("REVIEW_SCOPE_ERROR:") and not REPORT.search(report):
             # Launch receipt only: the fork delivers its report at SubagentStop.
@@ -361,8 +402,12 @@ def capture(event):
             launch = {"key": key, "role": role, "session_id": session["session_id"],
                       "caller": session["owner"], "agent_id": agent, "tool_use_id": event["tool_use_id"]}
             path = directory / session["session_id"] / "launches" / f"{agent}.json"
-            if path.exists() and json.loads(regular(root, path).read_text()) != launch:
-                raise ValueError("Forked reviewer was launched for another role/call")
+            if path.exists():
+                earlier = json.loads(regular(root, path).read_text())
+                if {field: value for field, value in earlier.items() if field != "captured"} != launch:
+                    raise ValueError("Forked reviewer was launched for another role/call")
+                if earlier.get("captured"):
+                    launch["captured"] = True  # A direct capture already recorded this launch.
             save(path, launch)
             buffered = path.parent.parent / "pending-deliveries" / f"{agent}.json"
             if buffered.is_file():
@@ -378,9 +423,15 @@ def capture(event):
                     f"A delivered report starts with '### {key}: <title>' and has one "
                     "'**Recommendation**: approve|revise|reject' line.")
         store(root, directory, session, key, role, response["agentId"], event["tool_use_id"], report)
-        # A direct delivery supersedes any report this agent buffered before the call returned.
         agent = response["agentId"]
         if isinstance(agent, str) and AGENT.fullmatch(agent):
+            # Record the launch so the reviewer's later SubagentStop recognises an
+            # already-captured agent instead of writing a buffer that can never be
+            # adopted, and clear any report buffered before the call returned.
+            launch = {"key": key, "role": role, "session_id": session["session_id"],
+                      "caller": session["owner"], "agent_id": agent, "tool_use_id": event["tool_use_id"],
+                      "captured": True}
+            save(directory / session["session_id"] / "launches" / f"{agent}.json", launch)
             (directory / session["session_id"] / "pending-deliveries" / f"{agent}.json").unlink(missing_ok=True)
 
 
@@ -413,6 +464,35 @@ def rendered(key, scores, decision, reports, scorer):
     return body
 
 
+def delivery_state(session_dir, roles):
+    """Explain missing roles from launch records, rejected deliveries and captured reports."""
+    notes = []
+    for role in roles:
+        state = "no reviewer launch was recorded"
+        for launch_file in sorted((session_dir / "launches").glob("*.json")):
+            try:
+                launch = json.loads(launch_file.read_text())
+            except (ValueError, OSError):
+                continue
+            if launch.get("role") != role:
+                continue
+            agent = launch.get("agent_id") or launch_file.stem
+            rejected = session_dir / "rejected-deliveries" / f"{agent}.json"
+            if rejected.is_file():
+                try:
+                    reason = json.loads(rejected.read_text()).get("reason", "unknown")
+                except (ValueError, OSError):
+                    reason = "unknown"
+                state = f"agent {agent} launched, its delivery was rejected: {reason}"
+                break
+            if launch.get("captured"):
+                state = f"agent {agent} launched and captured"
+                break
+            state = f"agent {agent} launched, no delivery captured yet"
+        notes.append(f"{role}: {state}")
+    return "; ".join(notes)
+
+
 def compose(root, key):
     from strat_freshness import source_rfe, verify
     verify(root, rfe=source_rfe(root, key))
@@ -427,14 +507,22 @@ def compose(root, key):
         if source != session["inputs"]:
             raise ValueError("Review inputs changed before composition")
         reports = {}
+        missing = []
         for role in ROLES:
-            item = json.loads(regular(root, path.parent / f"{role}.json").read_text())
+            role_path = path.parent / f"{role}.json"
+            if not role_path.is_file():
+                missing.append(role)
+                continue
+            item = json.loads(regular(root, role_path).read_text())
             if (item.get("session_id") != session["session_id"] or item.get("role") != role
                     or item.get("key") != key or item.get("caller") != session["owner"]
                     or item.get("sha256") != digest(item["text"])
                     or item.get("recommendation") != report_verdict(scope, role, item["text"])):
                 raise ValueError("Captured report identity or content disagrees")
             reports[role] = item
+        if missing:
+            raise ValueError(f"Missing regular input: {path.parent / (missing[0] + '.json')} "
+                             f"({delivery_state(path.parent, missing)})")
         decision = numeric_decision(session["scores"])
         body = rendered(key, session["scores"], decision, reports, session["scorer"]["text"])
         review = scope["prior"]
@@ -463,8 +551,10 @@ def compose(root, key):
         save(review.with_name(f"{key}-review-provenance.json"), manifest)
         session["complete"] = True
         save(path, session)
-        # Leftover buffers can never be adopted once the review is composed.
+        # Leftover buffers and rejection records can never be adopted once the
+        # review is composed.
         shutil.rmtree(path.parent / "pending-deliveries", ignore_errors=True)
+        shutil.rmtree(path.parent / "rejected-deliveries", ignore_errors=True)
     return {"key": key, **decision}
 
 

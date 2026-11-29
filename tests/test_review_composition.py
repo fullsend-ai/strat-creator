@@ -712,3 +712,124 @@ def test_capture_hook_is_registered_for_reviewer_delivery(path):
                 if entry["matcher"] == "(^|:)strat-reviewer$" for hook in entry["hooks"]]
     assert any(command.endswith("review_scope.py\"") for command in commands)
     assert any("review_composition.py\" hook" in command for command in commands)
+
+
+def test_receipt_without_a_result_is_a_pending_launch(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session = root / "tmp/review-composition" / key / started["session_id"]
+    event = reports["feasibility"]
+    del event["tool_response"]["result"]
+    assert "pending" in composition.capture(event)
+    assert (session / "launches" / (key + "-feasibility.json")).is_file()
+    assert not (session / "feasibility.json").exists()
+
+
+def test_compose_names_rejected_deliveries_for_missing_roles(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    for role in composition.ROLES[:-1]:
+        composition.capture(reports[role])
+    launch, stop = interactive(reports["architecture"])
+    assert "pending" in composition.capture(launch)
+    with pytest.raises(ValueError, match="delivered report text"):
+        composition.capture({**stop, "last_assistant_message": ""})
+    with pytest.raises(ValueError, match="Missing regular input") as error:
+        composition.compose(root, key)
+    message = str(error.value)
+    assert "architecture" in message
+    assert (key + "-architecture") in message
+    assert "rejected" in message
+    assert "Missing delivered report text" in message
+
+
+def test_compose_names_launches_that_never_delivered(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    for role in composition.ROLES[:-1]:
+        composition.capture(reports[role])
+    launch, _ = interactive(reports["architecture"])
+    assert "pending" in composition.capture(launch)
+    with pytest.raises(ValueError, match="Missing regular input") as error:
+        composition.compose(root, key)
+    message = str(error.value)
+    assert "architecture" in message
+    assert "no delivery captured yet" in message
+
+
+def test_compose_names_roles_that_were_never_launched(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    for role in composition.ROLES[:-1]:
+        composition.capture(reports[role])
+    with pytest.raises(ValueError, match="Missing regular input") as error:
+        composition.compose(root, key)
+    assert "architecture: no reviewer launch was recorded" in str(error.value)
+
+
+def test_headless_stop_after_direct_capture_writes_no_dead_buffer(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session = root / "tmp/review-composition" / key / started["session_id"]
+    for role in composition.ROLES:
+        composition.capture(reports[role])
+    agent = key + "-feasibility"
+    stop = {"cwd": str(root), "session_id": "fixture-session", "hook_event_name": "SubagentStop",
+            "agent_id": agent, "agent_type": "strat-reviewer", "stop_hook_active": False,
+            "last_assistant_message": reports["feasibility"]["tool_response"]["result"]}
+    composition.capture(stop)
+    differing = {**stop, "last_assistant_message": "A closing remark that differs from the report."}
+    composition.capture(differing)
+    assert not (session / "pending-deliveries" / f"{agent}.json").exists()
+    assert (session / "feasibility.json").is_file()
+    composition.compose(root, key)
+    manifest = composition.verify_review(root, key)
+    assert manifest["reports"]["feasibility"]["agent_id"] == agent
+
+
+def test_damaged_key_lock_does_not_stop_delivery_for_other_keys(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    # Damage the earlier-sorting key: a directory where its lock file belongs.
+    lock = root / "tmp/review-composition" / key / "session.lock"
+    lock.unlink()
+    lock.mkdir()
+    other = "STRAT-9502"
+    (root / "artifacts/strat-tasks" / f"{other}.md").write_text(
+        "---\nstrat_id: STRAT-9502\nsource_rfe: RHAIRFE-9502\n---\n## Strategy\nDifferent proposal.\n")
+    started2, reports2 = prepare(root, other, "RHAIRFE-9502", (1, 1, 1, 1), finish=False)
+    launch, stop = interactive(reports2["feasibility"])
+    assert "pending" in composition.capture(launch)
+    composition.capture(stop)
+    session2 = root / "tmp/review-composition" / other / started2["session_id"]
+    assert (session2 / "feasibility.json").is_file()
+
+
+def test_session_missing_owner_does_not_stop_delivery_for_other_keys(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    # Damage the earlier-sorting key's session record by removing its owner field.
+    session_path = root / "tmp/review-composition" / key / started["session_id"] / "session.json"
+    record = json.loads(session_path.read_text())
+    del record["owner"]
+    session_path.write_text(json.dumps(record))
+    other = "STRAT-9502"
+    (root / "artifacts/strat-tasks" / f"{other}.md").write_text(
+        "---\nstrat_id: STRAT-9502\nsource_rfe: RHAIRFE-9502\n---\n## Strategy\nDifferent proposal.\n")
+    started2, reports2 = prepare(root, other, "RHAIRFE-9502", (1, 1, 1, 1), finish=False)
+    launch, stop = interactive(reports2["feasibility"])
+    assert "pending" in composition.capture(launch)
+    composition.capture(stop)
+    session2 = root / "tmp/review-composition" / other / started2["session_id"]
+    assert (session2 / "feasibility.json").is_file()
+
+
+def test_active_rejects_a_session_record_without_an_owner_field(target):
+    root, key, rfe = target
+    started, _ = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session_path = root / "tmp/review-composition" / key / started["session_id"] / "session.json"
+    record = json.loads(session_path.read_text())
+    del record["owner"]
+    session_path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="Invalid review session record"):
+        composition.active(root, root / "tmp/review-composition" / key)
