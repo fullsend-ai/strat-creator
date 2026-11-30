@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from review_scope import check_report, inputs, is_strategy_key, safe_path
+from review_scope import agent_transcript, check_report, inputs, is_strategy_key, safe_path, text
 
 ROLES = ("feasibility", "testability", "scope", "architecture")
 POLICY = "numeric-only-v1"
@@ -224,6 +224,28 @@ def adopt(root, directory, session, key, launch, agent, caller_session, report, 
         raise
 
 
+def assigned_role(event):
+    """The reviewer's role from its assignment prompt, when the fork's transcript carries it.
+
+    Older assignment prompts have no role marker; None (also on any transcript read
+    failure) means the role is unknown and no pre-launch verdict restriction applies.
+    The launch record remains the authoritative role at adoption.
+    """
+    try:
+        with agent_transcript(event).open() as stream:
+            for line in stream:
+                item = json.loads(line)
+                if item.get("type") == "user":
+                    for prompt in text(item.get("message", {}).get("content", "")).splitlines():
+                        if prompt.startswith("REVIEW_SCOPE_ROLE: "):
+                            role = prompt[len("REVIEW_SCOPE_ROLE: "):].strip()
+                            return role if role in ROLES else None
+                    return None
+    except (ValueError, OSError, KeyError):
+        return None
+    return None
+
+
 def deliver(event):
     """Capture a forked reviewer's report when it completes after its Skill call returned.
 
@@ -247,11 +269,17 @@ def deliver(event):
     # A buffered report is not otherwise validated until its launch arrives, which
     # is too late for the reviewer to correct a verdict field. Check it now.
     defect = None
+    verdict = None
     if usable and not report.startswith("REVIEW_SCOPE_ERROR:"):
         try:
-            report_verdicts(report)
+            verdict = report_verdicts(report)
         except ReportError as error:
             defect = error
+    # A skipped verdict is only valid for the architecture reviewer, and the launch
+    # record that carries the role has not arrived yet. Derive the role from the
+    # reviewer's assignment prompt so the stop can be blocked for a correction.
+    if defect is None and verdict == "skipped" and assigned_role(event) not in (None, "architecture"):
+        defect = ReportError(VERDICT_MESSAGE)
     claimed = set(HEADING.findall(report)) if usable else set()
     buffering = False
     for pointer in sorted(base.glob("*/active.json")):

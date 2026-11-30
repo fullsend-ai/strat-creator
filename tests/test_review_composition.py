@@ -856,3 +856,65 @@ def test_rejected_buffered_adoption_is_named_by_compose(target):
     message = str(error.value)
     assert "architecture" in message
     assert "rejected" in message
+
+
+def reviewer_transcript(root, agent, key, role):
+    content = f"REVIEW_SCOPE_TARGET: {key}\n"
+    if role is not None:
+        content += f"REVIEW_SCOPE_ROLE: {role}\n"
+    path = root / f"agent-{agent}.jsonl"
+    path.write_text(json.dumps({"type": "user", "message": {"content": content}}) + "\n")
+    return path
+
+
+def test_prelaunch_skipped_for_non_architecture_blocks_the_stop(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session = root / "tmp/review-composition" / key / started["session_id"]
+    launch, stop = interactive(reports["feasibility"])
+    agent = stop["agent_id"]
+    stop["transcript_path"] = str(reviewer_transcript(root, agent, key, "feasibility"))
+    stop["last_assistant_message"] = (f"### {key}: Authored strategy\nFeasibility findings.\n"
+                                      "**Recommendation**: skipped")
+    with pytest.raises(ValueError, match="consistent Recommendation"):
+        composition.capture(stop)
+    assert not (session / "pending-deliveries" / f"{agent}.json").exists()
+    assert (session / "rejected-deliveries" / f"{agent}.json").is_file()
+    # The corrected continuation still buffers and is adopted when the launch arrives.
+    corrected = {**stop, "stop_hook_active": True,
+                 "last_assistant_message": reports["feasibility"]["tool_response"]["result"]}
+    assert composition.capture(corrected) is None
+    assert (session / "pending-deliveries" / f"{agent}.json").is_file()
+    assert "delivered and captured" in composition.capture(launch)
+    assert (session / "feasibility.json").is_file()
+
+
+def test_prelaunch_skipped_for_architecture_is_buffered(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session = root / "tmp/review-composition" / key / started["session_id"]
+    launch, stop = interactive(reports["architecture"])
+    agent = stop["agent_id"]
+    stop["transcript_path"] = str(reviewer_transcript(root, agent, key, "architecture"))
+    stop["last_assistant_message"] = (f"### {key}: Authored strategy\nArchitecture findings.\n"
+                                      "**Recommendation**: skipped")
+    assert composition.capture(stop) is None
+    assert (session / "pending-deliveries" / f"{agent}.json").is_file()
+    assert "delivered and captured" in composition.capture(launch)
+    assert (session / "architecture.json").is_file()
+
+
+def test_prelaunch_skipped_without_a_role_marker_waits_for_adoption(target):
+    root, key, rfe = target
+    started, reports = prepare(root, key, rfe, (2, 2, 2, 2), finish=False)
+    session = root / "tmp/review-composition" / key / started["session_id"]
+    launch, stop = interactive(reports["feasibility"])
+    agent = stop["agent_id"]
+    stop["transcript_path"] = str(reviewer_transcript(root, agent, key, None))
+    stop["last_assistant_message"] = (f"### {key}: Authored strategy\nFeasibility findings.\n"
+                                      "**Recommendation**: skipped")
+    assert composition.capture(stop) is None
+    assert (session / "pending-deliveries" / f"{agent}.json").is_file()
+    with pytest.raises(ValueError, match="consistent Recommendation"):
+        composition.capture(launch)
+    assert (session / "rejected-deliveries" / f"{agent}.json").is_file()

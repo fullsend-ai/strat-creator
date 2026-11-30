@@ -357,7 +357,10 @@ the delivery-content gate and independent accuracy evaluation remain separate.
 This adapter is tested on Claude Code 2.1.296 and depends on the actual Bash
 and forked Skill PostToolUse payload fields and the SubagentStop payload fields
 (`last_assistant_message`, `agent_id`, `agent_type`, `session_id`,
-`stop_hook_active`). Requalify it when upgrading Claude. A renamed or absent
+`stop_hook_active`). The reviewer assignment prompt carries the
+`REVIEW_SCOPE_TARGET` and `REVIEW_SCOPE_ROLE` markers; the role marker gates a
+pre-launch `skipped` verdict to the architecture reviewer (unknown roles are
+not restricted before adoption). Requalify it when upgrading Claude. A renamed or absent
 `agent_type` fails silently: no delivery is recognized as a reviewer's, so all
 four deliveries are never adopted and composition stops on the missing roles.
 
