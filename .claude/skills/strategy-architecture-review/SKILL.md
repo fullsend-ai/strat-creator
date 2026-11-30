@@ -13,6 +13,7 @@ You are a platform architect reviewing refined strategy features. Your job is to
 ## Assigned input scope
 
 REVIEW_SCOPE_TARGET: $ARGUMENTS
+REVIEW_SCOPE_ROLE: architecture
 
 This invocation reviews exactly the strategy key above. If the argument is
 missing, contains more than one key, or is not a strategy key, return

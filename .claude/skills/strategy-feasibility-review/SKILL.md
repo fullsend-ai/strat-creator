@@ -13,6 +13,7 @@ You are a staff engineer reviewing refined strategy features. Your job is to fin
 ## Assigned input scope
 
 REVIEW_SCOPE_TARGET: $ARGUMENTS
+REVIEW_SCOPE_ROLE: feasibility
 
 This invocation reviews exactly the strategy key above. If the argument is
 missing, contains more than one key, or is not a strategy key, return
