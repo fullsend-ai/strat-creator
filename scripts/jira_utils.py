@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 
 import type_registry  # sibling module: scripts/ is on sys.path wherever jira_utils is
-from strat_side_effects import check_owner, digest, perform
+from strat_side_effects import UncertainWrite, check_owner, digest, perform
 
 # The work-item type whose values this module reads: the default, rfe-strategy (today's only
 # production type). Every _TYPE read below used to
@@ -516,18 +516,41 @@ def add_comment(server, user, token, issue_key, body_adf):
                    lambda data: check_owner(server, user, token, issue_key, data), slot="review-summary")
 
 
+CLONE_TERMINAL_STATUSES = frozenset({"Closed", "Resolved"})
+
+
+def clone_invalidated(key, found):
+    """True when a human closed this clone candidate; raise when its state contradicts itself.
+
+    Fails closed when the live GET lacks resolution or status: absent is not unresolved.
+    """
+    if "resolution" not in found or not isinstance(found.get("status"), dict):
+        raise UncertainWrite(f"clone candidate {key}: Jira response lacks resolution or status; reconcile")
+    resolved = bool(found["resolution"])
+    terminal = found["status"].get("name") in CLONE_TERMINAL_STATUSES
+    if resolved and not terminal:
+        raise UncertainWrite(f"clone candidate {key}: resolution set but status {found['status'].get('name')!r} "
+                             "is not terminal; reconcile")
+    return resolved or terminal
+
+
 def create_clone(server, user, token, source_key, **fields):
     """Create with an atomic searchable marker; recover even before linking.
 
     A missing search result after pending intent is uncertain, not permission
     to create again. Both marker and Cloners links must resolve uniquely.
 
-    A resolved candidate (e.g. Closed as Obsolete) is a human invalidation, not
-    a lost write: create_issue never sets a resolution, so crash recovery only
-    ever needs an unresolved clone. It is neither adopted nor relinked; the
-    next create builds a replacement, which later retries resolve to uniquely.
-    A resolved STRAT sits in an excluded_strat_statuses status, so it is never
-    find_processed_rfe_ids()'s open replacement clone either.
+    Invalidation is a policy of this deployment's configuration, not a Jira
+    workflow fact: a candidate in a terminal status (Closed, Resolved; the
+    terminal subset of excluded_strat_statuses in config/pipeline-settings.yaml)
+    or with a resolution is a human invalidation, not a lost write.
+    create_issue never sets either, so crash recovery only needs an open,
+    unresolved clone. An invalidated candidate is neither adopted nor relinked;
+    the next create builds a replacement, which later retries resolve to
+    uniquely. Active statuses (In Progress, Review, Release Pending) do not
+    invalidate. A resolution on a non-terminal status (e.g. a reopen that kept
+    its resolution) is contradictory and stops for reconciliation, as does a
+    response without the resolution or status field.
     """
     marker = "strat-creator-clone-" + digest({"server": server.rstrip("/"), "source": source_key,
                                            "project": fields["project"]})[:32]
@@ -541,14 +564,24 @@ def create_clone(server, user, token, source_key, **fields):
                 if link.get("type", {}).get("name") == "Cloners" for side in ("inwardIssue", "outwardIssue")
                 if link.get(side, {}).get("key", "").startswith(fields["project"] + "-")}
         # The search index can lag a write, so it only supplies keys; every candidate's
-        # type and resolution come from a live GET.
+        # type, status and resolution come from a live GET.
         issues = search_issues(server, user, token, f'project = "{fields["project"]}" AND labels = "{marker}"')
-        keys |= {issue["key"] for issue in issues}
-        candidates = {key: get_issue(server, user, token, key, fields=["issuetype", "resolution"])["fields"]
-                      for key in keys}
+        searched = {issue["key"] for issue in issues} - keys
+        keys |= searched
+        candidates = {}
+        for key in keys:
+            try:
+                candidates[key] = get_issue(server, user, token, key,
+                                            fields=["issuetype", "resolution", "status"])["fields"]
+            except urllib.error.HTTPError as error:
+                # A deleted issue can still be in a stale search index; it is no clone.
+                if error.code == 404 and key in searched:
+                    continue
+                raise
         # A candidate of another type's issue type (an Initiative) is never this clone.
         keys = {key for key, found in candidates.items()
-                if (found.get("issuetype") or {}).get("name") not in foreign and not found.get("resolution")}
+                if (found.get("issuetype") or {}).get("name") not in foreign
+                and not clone_invalidated(key, found)}
         if len(keys) > 1:
             raise RuntimeError("multiple clone candidates require reconciliation")
         return next(iter(keys)) if keys else None

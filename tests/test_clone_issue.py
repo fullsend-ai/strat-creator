@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import clone_issue  # noqa: E402
+import pytest  # noqa: E402
 import yaml  # noqa: E402
 from jira_utils import find_processed_rfe_ids  # noqa: E402
 from strat_side_effects import digest  # noqa: E402
@@ -22,11 +23,11 @@ def _env(jira):
     }
 
 
-def _run(jira, args, env_override=None):
+def _run(jira, args, env_override=None, cwd=None):
     env = env_override if env_override is not None else _env(jira)
     return subprocess.run(
         [sys.executable, SCRIPT] + args,
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=env, cwd=cwd,
     )
 
 
@@ -369,17 +370,17 @@ class TestHumanInvalidatedClone:
         # side-effect ledger; the replacement run's retries reuse its pending/verified intent.
         jira.create("RHAIRFE-7010", "Edited RFE", "Description.")
         env = {**_env(jira), "STRAT_EFFECTS_DIR": str(tmp_path / "effects-1"), "STRAT_RUN_ID": "run-7010-1"}
-        old = _run(jira, ["RHAIRFE-7010", "--target-project", "RHAISTRAT"], env).stdout.strip()
+        old = _run(jira, ["RHAIRFE-7010", "--target-project", "RHAISTRAT"], env, cwd=tmp_path).stdout.strip()
         _close_obsolete(jira, old)
         _delink(jira, old, "RHAIRFE-7010")
         env.update(STRAT_EFFECTS_DIR=str(tmp_path / "effects-2"), STRAT_RUN_ID="run-7010-2")
-        replaced = _run(jira, ["RHAIRFE-7010", "--target-project", "RHAISTRAT"], env)
+        replaced = _run(jira, ["RHAIRFE-7010", "--target-project", "RHAISTRAT"], env, cwd=tmp_path)
         assert replaced.returncode == 0, f"stderr: {replaced.stderr}"
         new = replaced.stdout.strip()
         assert new != old
 
         for _ in range(2):
-            retry = _run(jira, ["RHAIRFE-7010", "--target-project", "RHAISTRAT"], env)
+            retry = _run(jira, ["RHAIRFE-7010", "--target-project", "RHAISTRAT"], env, cwd=tmp_path)
             assert retry.returncode == 0, f"stderr: {retry.stderr}"
             assert retry.stdout.strip() == new
 
@@ -391,12 +392,13 @@ class TestHumanInvalidatedClone:
         # mid-run must neither resurrect (relink) the old key nor silently clone again.
         jira.create("RHAIRFE-7015", "RFE", "Description.")
         env = {**_env(jira), "STRAT_EFFECTS_DIR": str(tmp_path / "effects"), "STRAT_RUN_ID": "run-7015"}
-        old = _run(jira, ["RHAIRFE-7015", "--target-project", "RHAISTRAT"], env).stdout.strip()
+        old = _run(jira, ["RHAIRFE-7015", "--target-project", "RHAISTRAT"], env, cwd=tmp_path).stdout.strip()
         _close_obsolete(jira, old)
         _delink(jira, old, "RHAIRFE-7015")
 
-        result = _run(jira, ["RHAIRFE-7015", "--target-project", "RHAISTRAT"], env)
+        result = _run(jira, ["RHAIRFE-7015", "--target-project", "RHAISTRAT"], env, cwd=tmp_path)
         assert result.returncode != 0
+        assert "clone RHAIRFE-7015: previous write is not visible" in result.stderr
         assert "reconcile before repeating" in result.stderr
         assert _strats(jira) == [old]
         assert _cloners(jira, "RHAIRFE-7015") == []
@@ -495,3 +497,70 @@ class TestHumanInvalidatedClone:
 
         assert found != "RHAISTRAT-7070"
         assert _strats(jira) == sorted(["RHAISTRAT-7070", found])
+
+    @pytest.mark.parametrize("status", ["Closed", "Resolved"])
+    def test_closed_status_without_resolution_is_invalidated(self, jira, status):
+        # Closed/Resolved with no resolution (a workflow that does not require one), delinked.
+        marker = _marker(jira, "RHAIRFE-7080")
+        jira.create("RHAIRFE-7080", "Edited RFE", "Description.")
+        jira.create("RHAISTRAT-7080", "[DRAFT] Rejected", "Old.", issue_type="Feature",
+                    labels=[marker], status=status)
+        assert jira.get("RHAISTRAT-7080")["fields"]["resolution"] is None
+
+        result = _run(jira, ["RHAIRFE-7080", "--target-project", "RHAISTRAT"])
+        assert result.returncode == 0, f"stderr: {result.stderr}"
+        new = result.stdout.strip()
+        assert new != "RHAISTRAT-7080"
+        assert _cloners(jira, "RHAIRFE-7080") == [new]  # the closed clone is not relinked
+        assert _cloners(jira, "RHAISTRAT-7080") == []
+
+    def test_reopened_clone_that_kept_its_resolution_stops_for_reconciliation(self, jira):
+        # Resolution set on a non-terminal status contradicts itself: neither adopt nor drop it.
+        jira.create("RHAIRFE-7090", "RFE", "Description.")
+        jira.create("RHAISTRAT-7090", "[DRAFT] Reopened", "Reopened.", issue_type="Feature",
+                    labels=[_marker(jira, "RHAIRFE-7090")], status="New", resolution="Obsolete")
+        fields = jira.get("RHAISTRAT-7090")["fields"]
+        assert (fields["status"]["name"], fields["resolution"]["name"]) == ("New", "Obsolete")
+
+        result = _run(jira, ["RHAIRFE-7090", "--target-project", "RHAISTRAT"])
+        assert result.returncode != 0
+        assert "RHAISTRAT-7090" in result.stderr and "reconcile" in result.stderr
+        assert _strats(jira) == ["RHAISTRAT-7090"]  # no replacement
+        assert _cloners(jira, "RHAIRFE-7090") == []  # no relink
+
+    def test_get_without_resolution_key_fails_closed(self, jira, monkeypatch):
+        import jira_utils
+        import strat_side_effects
+        jira.create("RHAIRFE-7095", "RFE", "Description.")
+        jira.create("RHAISTRAT-7095", "[DRAFT] RFE", "Half-finished clone.", issue_type="Feature",
+                    labels=[_marker(jira, "RHAIRFE-7095")], status="New")
+        real_get = jira_utils.get_issue
+
+        def get_without_resolution(server, user, token, key, fields=None):
+            data = real_get(server, user, token, key, fields=fields)
+            if key == "RHAISTRAT-7095":
+                data["fields"].pop("resolution", None)
+            return data
+        monkeypatch.setattr(jira_utils, "get_issue", get_without_resolution)
+
+        with pytest.raises(strat_side_effects.UncertainWrite, match="lacks resolution"):
+            jira_utils.create_clone(
+                jira.url, "admin", "admin", "RHAIRFE-7095", project="RHAISTRAT", issue_type="Feature",
+                summary="[DRAFT] RFE", description_adf={"type": "doc", "version": 1, "content": []},
+                priority="Major", labels=[])
+        assert _strats(jira) == ["RHAISTRAT-7095"]
+
+    def test_search_only_candidate_deleted_since_indexing_is_not_a_candidate(self, jira, monkeypatch):
+        import jira_utils
+        jira.create("RHAIRFE-7096", "RFE", "Description.")
+        real_search = jira_utils.search_issues
+        monkeypatch.setattr(jira_utils, "search_issues",
+                            lambda *args, **kwargs: [*real_search(*args, **kwargs), {"key": "RHAISTRAT-7999"}])
+
+        found = jira_utils.create_clone(
+            jira.url, "admin", "admin", "RHAIRFE-7096", project="RHAISTRAT", issue_type="Feature",
+            summary="[DRAFT] RFE", description_adf={"type": "doc", "version": 1, "content": []},
+            priority="Major", labels=[])
+
+        assert found.startswith("RHAISTRAT-") and found != "RHAISTRAT-7999"
+        assert _strats(jira) == [found]
