@@ -93,14 +93,25 @@ cp -R "${BUNDLE}/." "${RESULTS}/"
 # blocks the results: a failure seals "no telemetry" and publication goes on.
 # (A GitLab job retry is a new job, so a new run id and run directory.)
 TELEMETRY_SEALED="${PUBLISH_DIR}/telemetry-sealed"
+# Fullsend's run directory holds metrics.json and run-telemetry.jsonl. Fullsend
+# (v0.55.0) sets FULLSEND_RUN_DIR for validation scripts only; a post-script gets
+# FULLSEND_VALIDATED_ITERATION_DIR=<run>/iteration-N/output and starts in <run>.
+# Resolved here, before anything below changes directory.
+TELEMETRY_RUN_DIR="${FULLSEND_RUN_DIR:-}"
+if [[ -z "${TELEMETRY_RUN_DIR}" && "${FULLSEND_VALIDATED_ITERATION_DIR%/}" == */iteration-*/output ]]; then
+  TELEMETRY_RUN_DIR="$(dirname -- "$(dirname -- "${FULLSEND_VALIDATED_ITERATION_DIR%/}")")"
+fi
+TELEMETRY_RUN_DIR="${TELEMETRY_RUN_DIR:-${PWD}}"
 seal_telemetry() {
   # Runs as an `if` condition, where set -e does not apply: return on any failure.
   local inputs="${PUBLISH_DIR}/telemetry-inputs" build="${PUBLISH_DIR}/telemetry-build" name
   rm -rf -- "${inputs}" "${build}" "${TELEMETRY_SEALED}" || return 1
   mkdir -p -- "${inputs}" "${build}" "${TELEMETRY_SEALED}" || return 1
   for name in metrics.json run-telemetry.jsonl; do
-    if [[ -n "${FULLSEND_RUN_DIR:-}" && -f "${FULLSEND_RUN_DIR}/${name}" ]]; then
-      cp -- "${FULLSEND_RUN_DIR}/${name}" "${inputs}/${name}" || return 1
+    if [[ -f "${TELEMETRY_RUN_DIR}/${name}" ]]; then
+      cp -- "${TELEMETRY_RUN_DIR}/${name}" "${inputs}/${name}" || return 1
+    else
+      echo "WARNING: telemetry: no ${name} in the Fullsend run directory ${TELEMETRY_RUN_DIR}" >&2
     fi
   done
   if ! python3 "${CLONE}/.fullsend/ci/fullsend-redact.py" check "${inputs}"; then

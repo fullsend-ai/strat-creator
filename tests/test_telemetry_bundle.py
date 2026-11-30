@@ -229,6 +229,63 @@ class TelemetryBundleTest(unittest.TestCase):
         self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
         self.assertEqual(self.usage(out)["by_model"]["claude-haiku-5-5"]["api_requests"], 0)
 
+    def test_fullsend_run_dates_come_from_the_span_log(self):
+        def span(start, end, parent="d6fc0935c0c1e18e"):
+            return {"name": "execute_tool Bash", "parentSpanId": parent,
+                    "startTimeUnixNano": start, "endTimeUnixNano": end}
+
+        lines = [
+            {"resourceSpans": [{"scopeSpans": [{"spans": [span("1795666509386862219", "1795666509598926372")]}]}]},
+            # the root span: written after the post-script, so never counted
+            {"resourceSpans": [{"scopeSpans": [{"spans": [
+                span("1795666000000000000", "1795668000000000000", parent="")]}]}]},
+            # the collector wrapper, an earlier start, a later end, and values to ignore
+            {"ts": "2026-11-26T04:15:00Z", "path": "/v1/traces", "payload": {"resourceSpans": [
+                {"scopeSpans": [{"spans": [span("1795666471081572751", "1795666488526293396"),
+                                           span("not a number", "0"), "not a span"]}]}]}},
+            {"resourceSpans": [{"scopeSpans": [{"spans": [span(1795667000000000000, 1795667100123456789)]}]}]},
+        ]
+        (self.run_dir / "run-telemetry.jsonl").write_text(
+            "\n".join(json.dumps(line) for line in lines) + "\nnot json\n")
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        usage = self.usage(out)
+        self.assertEqual(usage["source"], "fullsend-metrics")
+        self.assertEqual((usage["started_at"], usage["finished_at"]),
+                         ("2026-11-26T04:14:31.081Z", "2026-11-26T04:25:00.123Z"))
+
+    def test_malformed_span_lines_lose_only_the_dates(self):
+        lines = [{"resourceSpans": 5}, {"resourceSpans": [{"scopeSpans": 7}]},
+                 {"resourceSpans": [{"scopeSpans": [{"spans": True}]}]}, [1, 2], "text"]
+        (self.run_dir / "run-telemetry.jsonl").write_text(
+            "\n".join(json.dumps(line) for line in lines) + "\n" + "[" * 100000 + "\n")
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        usage = self.usage(out)
+        self.assertEqual((usage["source"], usage["totals"]["cost_usd"]), ("fullsend-metrics", 7.720254))
+        self.assertEqual((usage["started_at"], usage["finished_at"]), (None, None))
+        self.assertEqual(sorted(usage["raw"]), ["raw/fullsend-metrics.json.gz", "raw/fullsend-telemetry.jsonl.gz"])
+
+    def test_claude_otel_dates_are_never_taken_from_spans(self):
+        request = log_record("api_request", 1, model="claude-opus-5-5", cost_usd=0.5, request_id="r1")
+        request["attributes"] = [a for a in request["attributes"] if a["key"] != "event.timestamp"]
+        self.otel.write_text(otel_line(request) + "\n")
+        span = {"name": "agent", "parentSpanId": "ab", "startTimeUnixNano": "1795666509386862219",
+                "endTimeUnixNano": "1795666509598926372"}
+        (self.run_dir / "run-telemetry.jsonl").write_text(
+            json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}) + "\n")
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", otel_log=str(self.otel), fullsend_run_dir=str(self.run_dir))
+        usage = self.usage(out)
+        self.assertEqual(usage["source"], "claude-otel")
+        self.assertEqual((usage["started_at"], usage["finished_at"]), (None, None))
+
+    def test_a_span_log_without_times_leaves_the_dates_unknown(self):
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        usage = self.usage(out)
+        self.assertEqual((usage["started_at"], usage["finished_at"]), (None, None))
+
     def test_claude_otel_wins_when_both_sources_exist(self):
         out = self.tmp / "telemetry"
         self.bundle.write_bundle(str(out), "p", otel_log=str(self.otel), fullsend_run_dir=str(self.run_dir))
