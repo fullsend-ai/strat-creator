@@ -11,7 +11,10 @@ jql:
   # A settings file that omits target_version_field has no Target Version clause.
   target_version_field: 10855   # the Target Version custom field's number (customfield_10855)
   # Optional emergency narrowing: a non-empty list replaces "any Target Version" with
-  # cf[<field>] in (...). Leave it unset or empty for normal operation.
+  # cf[<field>] in (...). Leave it unset or empty for normal operation. It narrows JQL discovery
+  # only: the per-ticket gates still accept any Target Version (including single-mode runs, where
+  # the JQL never ran), and using it re-introduces the version-rename hazard. A typo'd
+  # target_version_field number fails silently in Jira (an unknown cf[N] matches nothing).
   # target_versions:
   #   - "3.7 GA RHOAI RELEASE"
   quality_labels:      # at least one required

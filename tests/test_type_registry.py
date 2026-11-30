@@ -597,7 +597,7 @@ def test_vendored_skill_scripts_find_the_types(tmp_path):
                    check=True, capture_output=True, text=True)
     scripts = target / ".claude/skills/strategy-create/scripts"
     assert not scripts.is_symlink()
-    for argv in (["fetch_issue.py", "--help"], ["type_registry.py", "list"]):
+    for argv in (["fetch_issue.py", "--help"], ["type_registry.py", "list"], ["clone_issue.py", "--help"]):
         process = subprocess.run([sys.executable, str(scripts / argv[0]), *argv[1:]], cwd=tmp_path,
                                  env={**os.environ, "PYTHONPATH": ""}, capture_output=True, text=True, timeout=30)
         assert process.returncode == 0, process.stderr

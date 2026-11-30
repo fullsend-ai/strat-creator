@@ -12,7 +12,7 @@
 
 Not every RHAIRFE issue gets a strategy. The pipeline selects RFEs that pass two gates:
 
-1. **Scope gate** — the RFE is tagged for the current release cycle:
+1. **Scope gate** — the RFE has release scope (a required label or any Target Version):
    - Has any label listed in `jql.required_labels`, **OR**
    - Has at least one Target Version set (the custom field `jql.target_version_field` names; any value counts)
 2. **Quality gate** — the RFE has been validated:

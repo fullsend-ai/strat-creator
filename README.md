@@ -57,7 +57,7 @@ In JQL mode, RFEs go through a two-stage filter before reaching the skills:
 
 **Stage 1 — Jira-side (JQL query):**
 - Must be in `RHAIRFE` project
-- Must have at least one label in `jql.required_labels` or at least one Target Version set (`cf[<jql.target_version_field>] is not EMPTY`; the field number defaults to 10855). No version name is listed, so a Jira rename cannot drop RFEs. A non-empty `jql.target_versions` list is an optional narrowing override that replaces this with `cf[...] in (...)`
+- Must have at least one label in `jql.required_labels` or at least one Target Version set (`cf[<jql.target_version_field>] is not EMPTY`; the field number defaults to 10855). No version name is listed, so a Jira rename cannot drop RFEs. A non-empty `jql.target_versions` list is an optional narrowing override that replaces this with `cf[...] in (...)`. The override narrows JQL discovery only: the per-ticket gates still accept any Target Version (including `single`-mode runs where the JQL never ran), and using it re-introduces the rename hazard. A typo'd `jql.target_version_field` number fails silently in Jira (an unknown `cf[N]` matches nothing)
 - Must have at least one label in `jql.quality_labels` when that list is configured
 - Must NOT have a status in `jql.excluded_statuses`
 - Ordered by `key ASC` for deterministic batching

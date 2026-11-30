@@ -229,6 +229,11 @@ def target_version_field(jql_cfg=None):
     part after ``customfield_``) names the field, default 10855. With no block, the default
     type's settings file is read (once), which is what the clone, create and freshness code
     use: they are not tied to one settings file. A missing settings file means the default.
+
+    The field must be a multi-version picker (an array of version objects). Freshness and
+    history protection (``strat_freshness.rfe_fields``, ``strat_history``) read the default
+    type's field only, so a per-type ``target_version_field`` that differs from the default
+    would not be covered by them; both shipped types resolve 10855.
     """
     global _target_version_field_default
     if jql_cfg is None:

@@ -395,5 +395,20 @@ class TestTargetVersionField:
         with pytest.raises(ValueError, match="target_version_field"):
             target_version_field({"target_version_field": "Target Version"})
 
-    def test_no_block_reads_the_default_types_settings(self):
+    def test_no_block_reads_the_default_types_settings(self, tmp_path, monkeypatch):
+        # Point the default-settings lookup at a fixture naming a non-default id, so the test
+        # cannot pass on the missing-file fallback (which also yields the default).
+        import jira_utils
+        import type_registry
+
+        settings_path = os.path.join(jira_utils._TYPE.get("discovery.settings"))
+        fixture = tmp_path / settings_path
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_text("jql:\n  target_version_field: 22222\n")
+        monkeypatch.setattr(type_registry, "PLUGIN_ROOT", tmp_path)
+        monkeypatch.setattr(jira_utils, "_target_version_field_default", None)
+        assert target_version_field() == "customfield_22222"
+        # A missing settings file means the default.
+        fixture.unlink()
+        monkeypatch.setattr(jira_utils, "_target_version_field_default", None)
         assert target_version_field() == "customfield_10855"
