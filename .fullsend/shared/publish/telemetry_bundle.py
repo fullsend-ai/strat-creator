@@ -378,7 +378,7 @@ def span_times(path):
     from sandbox creation to the end of the agent's last step. Lines are OTLP
     trace exports, bare or in the collector's {ts, path, payload} wrapper.
     Returns (None, None) when no child span has valid times."""
-    starts, ends = [], []
+    first = last = None  # only the bounds are kept, however many spans there are
     low, high = 946684800 * 10**9, 4102444800 * 10**9  # 2000-01-01 .. 2100-01-01
     with open(path, "rb") as handle:
         for line in handle:
@@ -392,13 +392,14 @@ def span_times(path):
                     for span in _items(scope, "spans"):
                         if not isinstance(span, dict) or not span.get("parentSpanId"):
                             continue
-                        for field, target in (("startTimeUnixNano", starts), ("endTimeUnixNano", ends)):
-                            value = span.get(field)
-                            if _is_int(value) and low <= int(value) < high:
-                                target.append(int(value))
-    if not starts or not ends:
+                        start, end = span.get("startTimeUnixNano"), span.get("endTimeUnixNano")
+                        if _is_int(start) and low <= int(start) < high:
+                            first = int(start) if first is None else min(first, int(start))
+                        if _is_int(end) and low <= int(end) < high:
+                            last = int(end) if last is None else max(last, int(end))
+    if first is None or last is None:
         return None, None
-    return _iso_from_nanos(min(starts)), _iso_from_nanos(max(ends))
+    return _iso_from_nanos(first), _iso_from_nanos(last)
 
 
 def summarize_fullsend_metrics(path):
