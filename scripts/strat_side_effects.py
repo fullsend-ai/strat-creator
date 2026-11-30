@@ -29,6 +29,10 @@ class _StandaloneContext(dict):
 class UncertainWrite(RuntimeError):
     """An operator must reconcile the external effect before work continues."""
 
+    def __init__(self, message, previous=None):
+        super().__init__(message)
+        self.previous = previous
+
 
 class HumanGateChanged(ValueError):
     """A live human gate stops writes; batch exclusion still needs verification."""
@@ -149,10 +153,8 @@ def perform(server, kind, target, payload, read, write, guard=None, slot=None):
             if not isinstance(previous, str):
                 raise UncertainWrite(f"{kind} {target}: previous write is not visible; reconcile before repeating")
             # The write landed and was verified; something changed it since. Name what to check.
-            error = UncertainWrite(f"{kind} {target}: previously verified {previous} no longer reconciles; "
-                                   "reconcile before repeating")
-            error.previous = previous
-            raise error
+            raise UncertainWrite(f"{kind} {target}: previously verified {previous} no longer reconciles; "
+                                 "reconcile before repeating", previous=previous)
         if path:
             atomic(path, {"contract": CONTRACT, "run_id": data["run_id"], "identity": identity,
                           "status": "pending"})

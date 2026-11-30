@@ -218,9 +218,17 @@ def expected_create_skip(rfe, settings, desc):
         if excluded:
             return f"excluded label: {', '.join(sorted(excluded))}"
         return None  # nothing is cloned; the processed labels are resume_point's gates
+    all_clones = find_strat_clones(server, user, token, rfe)
+    # A closed clone that still carries a gate label was never cleared by a human: it keeps
+    # blocking replacement, as it does in batch discovery (labeled_rfes).
+    for clone in all_clones:
+        if clone["status"] in CLONE_TERMINAL_STATUSES:
+            for label in GATE_LABELS:
+                if label in clone["labels"]:
+                    return f"{clone['key']} already processed (label: {label})"
     # A clone a person closed is invalidated, not done work: with nothing else, Path B
     # builds a replacement (create_clone neither adopts nor relinks the closed one).
-    clones = [c for c in find_strat_clones(server, user, token, rfe) if c["status"] not in CLONE_TERMINAL_STATUSES]
+    clones = [c for c in all_clones if c["status"] not in CLONE_TERMINAL_STATUSES]
     open_clones = [c for c in clones if c["status"] not in ACTIVE_STATUSES]
     if clones and not open_clones:
         return "existing STRAT(s) in active/completed state"

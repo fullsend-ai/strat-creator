@@ -1210,8 +1210,15 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
 @pytest.mark.parametrize("clones,expected", [
     # #136: a closed clone is invalidated, so Path B builds a replacement; no skip.
     ([("Closed", [])], None),
-    ([("Resolved", ["strat-creator-rubric-pass"]), ("Closed", [])], None),
+    ([("Resolved", []), ("Closed", [])], None),
     ([("Closed", []), ("New", [])], None),
+    # A closed clone whose gate was never cleared keeps blocking replacement, as in batching.
+    ([("Resolved", ["strat-creator-rubric-pass"]), ("Closed", [])],
+     "RHAISTRAT-0 already processed (label: strat-creator-rubric-pass)"),
+    ([("Closed", ["strat-creator-needs-attention"])],
+     "RHAISTRAT-0 already processed (label: strat-creator-needs-attention)"),
+    ([("Closed", []), ("Resolved", ["strat-creator-human-sign-off"])],
+     "RHAISTRAT-1 already processed (label: strat-creator-human-sign-off)"),
     # Live work beside a closed clone still skips.
     ([("Closed", []), ("In Progress", [])], "existing STRAT(s) in active/completed state"),
     ([("Review", [])], "existing STRAT(s) in active/completed state"),

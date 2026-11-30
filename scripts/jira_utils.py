@@ -386,7 +386,7 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
                          f"{d.get('inputs.0.relation.kind')!r}; pass --include-processed")
     strat_project = strat_project or d.get("identity.jira.project")
     processed = set()
-    labeled_rfes = live_rfes = invalidated_rfes = set()
+    labeled_rfes, live_rfes, invalidated_rfes = set(), set(), set()
 
     if skip_labels:
         label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
@@ -635,7 +635,7 @@ def create_clone(server, user, token, source_key, **fields):
                        lambda: create_issue(server, user, token, **fields),
                        lambda data: check_owner(server, user, token, source_key, data), slot=fields["project"])
     except UncertainWrite as error:
-        previous = getattr(error, "previous", None)
+        previous = error.previous
         if previous not in closed:
             raise
         # Same stop, but the write is visible: a person closed this run's verified clone.
