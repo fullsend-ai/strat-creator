@@ -521,6 +521,13 @@ def create_clone(server, user, token, source_key, **fields):
 
     A missing search result after pending intent is uncertain, not permission
     to create again. Both marker and Cloners links must resolve uniquely.
+
+    A resolved candidate (e.g. Closed as Obsolete) is a human invalidation, not
+    a lost write: create_issue never sets a resolution, so crash recovery only
+    ever needs an unresolved clone. It is neither adopted nor relinked; the
+    next create builds a replacement, which later retries resolve to uniquely.
+    A resolved STRAT sits in an excluded_strat_statuses status, so it is never
+    find_processed_rfe_ids()'s open replacement clone either.
     """
     marker = "strat-creator-clone-" + digest({"server": server.rstrip("/"), "source": source_key,
                                            "project": fields["project"]})[:32]
@@ -534,10 +541,15 @@ def create_clone(server, user, token, source_key, **fields):
                 if link.get("type", {}).get("name") == "Cloners" for side in ("inwardIssue", "outwardIssue")
                 if link.get(side, {}).get("key", "").startswith(fields["project"] + "-")}
         # A linked ticket of another type's issue type (an Initiative) is never this clone.
-        keys = {key for key in keys if (get_issue(server, user, token, key, fields=["issuetype"])["fields"]
-                                        .get("issuetype") or {}).get("name") not in foreign}
-        issues = search_issues(server, user, token, f'project = "{fields["project"]}" AND labels = "{marker}"')
-        keys.update(issue["key"] for issue in issues)
+        candidates = {key: get_issue(server, user, token, key, fields=["issuetype", "resolution"])["fields"]
+                      for key in keys}
+        candidates = {key: found for key, found in candidates.items()
+                      if (found.get("issuetype") or {}).get("name") not in foreign}
+        issues = search_issues(server, user, token, f'project = "{fields["project"]}" AND labels = "{marker}"',
+                               fields=["resolution"])
+        for issue in issues:
+            candidates.setdefault(issue["key"], issue.get("fields") or {})
+        keys = {key for key, found in candidates.items() if not found.get("resolution")}
         if len(keys) > 1:
             raise RuntimeError("multiple clone candidates require reconciliation")
         return next(iter(keys)) if keys else None
