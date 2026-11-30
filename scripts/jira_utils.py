@@ -218,87 +218,38 @@ def query_label_counts(server, user, token, labels):
     return counts
 
 
-# --- Intake target versions ---
-# A release train's live Target Versions are named "<train> <event> <product> RELEASE" (e.g.
-# "3.7 EA1 RHOAI RELEASE"). Whitespace runs are tolerated so a name Jira spells with a double
-# space still resolves; the JQL quotes the live name verbatim.
-TARGET_VERSION_PRODUCTS = ("RHAII", "RHOAI", "RHELAI")
-_TARGET_VERSION_RE = re.compile(
-    r"^(?P<train>\S+)\s+(?P<event>EA\d*|GA)\s+"
-    rf"(?P<product>{'|'.join(TARGET_VERSION_PRODUCTS)})\s+RELEASE$")
+DEFAULT_TARGET_VERSION_FIELD = "10855"
+_target_version_field_default = None
 
 
-class TargetVersionError(ValueError):
-    """The intake gate's target versions could not be resolved (a train matched nothing)."""
+def target_version_field(jql_cfg=None):
+    """The Jira custom field id (``customfield_<N>``) holding an issue's Target Versions.
 
-
-def _target_version_order(match):
-    """Sort key: event (EA, EA1, EA2, ..., GA), then product (TARGET_VERSION_PRODUCTS order)."""
-    event = match["event"]
-    rank = (1, 0) if event == "GA" else (0, int(event[2:] or 0))
-    return rank, TARGET_VERSION_PRODUCTS.index(match["product"])
-
-
-def resolve_target_versions(jql_cfg, project_versions=None):
-    """The Target Version names a settings file's ``jql`` block matches, in a stable order.
-
-    ``target_versions``, when non-empty, is an explicit full override and is returned verbatim.
-    Otherwise each ``target_version_trains`` entry resolves to the project's live versions that
-    are neither released nor archived and are named ``<train> <EA|EAn|GA> <product> RELEASE``,
-    in train order, then event order, then product order; ``extra_target_versions`` (values
-    issues hold with no backing version in Jira) follow, deduplicated.
-
-    ``project_versions`` is the project's version list (``get_project_versions``); when None and
-    a train is configured, it is fetched with the JIRA_* credentials. A train that resolves to
-    no version raises TargetVersionError: a renamed or missing version must fail the run, not
-    silently drop RFEs from discovery. A live unreleased version of a train whose name does not
-    fit the pattern is skipped with a warning on stderr.
+    ``jql_cfg`` is a settings file's ``jql`` block; its ``target_version_field`` (a number, the
+    part after ``customfield_``) names the field, default 10855. With no block, the default
+    type's settings file is read (once), which is what the clone, create and freshness code
+    use: they are not tied to one settings file. A missing settings file means the default.
     """
-    explicit = list(jql_cfg.get("target_versions") or [])
-    if explicit:
-        return explicit
-    trains = jql_cfg.get("target_version_trains") or []
-    extra = [str(v) for v in jql_cfg.get("extra_target_versions") or []]
-    project = jql_cfg.get("project", _TYPE.get("inputs.0.jira.project"))
-    resolved = []
-    for train in trains:
-        if not isinstance(train, str):
-            # An unquoted YAML 3.10 is the float 3.1: refuse rather than resolve the wrong train.
-            raise TargetVersionError(f"target_version_trains entry {train!r} must be a quoted string")
-    if trains and project_versions is None:
-        server, user, token = require_env()
-        if not all([server, user, token]):
-            raise TargetVersionError("JIRA_SERVER, JIRA_USER, JIRA_TOKEN are required to resolve "
-                                     "jql.target_version_trains")
-        project_versions = get_project_versions(server, user, token, project)
-    for train in trains:
-        matched = []
-        for version in project_versions or []:
-            name = version.get("name") or ""
-            if name.split()[:1] != [train] or version.get("released") or version.get("archived"):
-                continue
-            m = _TARGET_VERSION_RE.match(name)
-            if not m or m["train"] != train:
-                print(f"warning: skipping target version {name!r} of train {train}: not named "
-                      f"'<train> <EA|EAn|GA> <{'|'.join(TARGET_VERSION_PRODUCTS)}> RELEASE'",
-                      file=sys.stderr)
-                continue
-            matched.append((_target_version_order(m), name))
-        if not matched:
-            raise TargetVersionError(
-                f"train {train} matched no unreleased versions in {project} — was it renamed "
-                f"or not yet created?")
-        resolved.extend(name for _, name in sorted(matched))
-    return list(dict.fromkeys(resolved + extra))
+    global _target_version_field_default
+    if jql_cfg is None:
+        if _target_version_field_default is None:
+            import yaml
+            try:
+                with open(os.path.join(type_registry.PLUGIN_ROOT, _TYPE.get("discovery.settings"))) as f:
+                    cfg = (yaml.safe_load(f) or {}).get("jql") or {}
+            except OSError:
+                cfg = {}
+            _target_version_field_default = target_version_field(cfg)
+        return _target_version_field_default
+    field = str(jql_cfg.get("target_version_field", DEFAULT_TARGET_VERSION_FIELD)).strip()
+    field = field.removeprefix("customfield_")
+    if not field.isdigit():
+        raise ValueError(f"jql.target_version_field must be a Jira custom field number, got {field!r}")
+    return f"customfield_{field}"
 
 
-def build_jql_from_config(config_path, project_versions=None):
-    """Build a JQL query string from pipeline-settings.yaml.
-
-    ``project_versions`` feeds resolve_target_versions; None fetches them when trains need it.
-    Raises TargetVersionError when trains are configured and ``project_versions`` is None and
-    JIRA_SERVER/JIRA_USER/JIRA_TOKEN are unset, or when a train matches no unreleased version.
-    """
+def build_jql_from_config(config_path):
+    """Build a JQL query string from pipeline-settings.yaml."""
     import yaml
     with open(config_path) as f:
         cfg = yaml.safe_load(f)
@@ -306,11 +257,8 @@ def build_jql_from_config(config_path, project_versions=None):
     project = jql_cfg.get("project", _TYPE.get("inputs.0.jira.project"))
     issue_type = jql_cfg.get("issue_type")  # a project two types share (RHAISTRAT: Features, Initiatives)
     required = jql_cfg.get("required_labels", [])
-    target_versions = resolve_target_versions(jql_cfg, project_versions)
-    if target_versions:
-        # A rename shows up in the job trace as the diff of this line between runs.
-        print(f"resolved target versions ({len(target_versions)}): {', '.join(target_versions)}",
-              file=sys.stderr)
+    target_versions = jql_cfg.get("target_versions", [])
+    version_field = target_version_field(jql_cfg)
     quality = jql_cfg.get("quality_labels", [])
     excluded_labels = jql_cfg.get("excluded_labels", [])
     excluded = jql_cfg.get("excluded_statuses", [])
@@ -320,10 +268,17 @@ def build_jql_from_config(config_path, project_versions=None):
     if issue_type:
         clauses.append(f'issuetype = "{issue_type}"')
     label_clause = " OR ".join(f'labels = "{label}"' for label in required)
+    # Release scope by Target Version, OR'd with the labels. `target_versions` (a static list) is
+    # the narrowing override: it wins and yields `in (...)`. Otherwise a settings file that names
+    # `target_version_field` accepts any issue with a Target Version set: no version name is ever
+    # quoted, so a Jira rename cannot drop issues. A file without the key has no version clause.
     version_clause = ""
+    cf = version_field.removeprefix("customfield_")
     if target_versions:
         versions_csv = ", ".join(f'"{v}"' for v in target_versions)
-        version_clause = f'cf[10855] in ({versions_csv})'
+        version_clause = f'cf[{cf}] in ({versions_csv})'
+    elif "target_version_field" in jql_cfg:
+        version_clause = f'cf[{cf}] is not EMPTY'
     if label_clause and version_clause:
         clauses.append(f'({label_clause} OR {version_clause})')
     elif label_clause:
@@ -349,16 +304,11 @@ def build_jql_from_config(config_path, project_versions=None):
     return jql
 
 
-def build_jql_from_type(descriptor=None, project_versions=None):
+def build_jql_from_type(descriptor=None):
     """The intake JQL of ``descriptor`` (default rfe-strategy), from the settings file its
-    ``discovery.settings`` names.
-
-    When that file configures ``target_version_trains`` and ``project_versions`` is None, the
-    live versions are fetched, so JIRA_SERVER/JIRA_USER/JIRA_TOKEN are required; without them,
-    or when a train matches no unreleased version, TargetVersionError is raised. Only list a
-    train once its Jira versions exist."""
+    ``discovery.settings`` names."""
     d = descriptor or _TYPE
-    return build_jql_from_config(os.path.join(_REPO, d.get("discovery.settings")), project_versions)
+    return build_jql_from_config(os.path.join(_REPO, d.get("discovery.settings")))
 
 
 def _linked_input_key(link, desc=None):
@@ -660,7 +610,7 @@ def create_issue(server, user, token, project, issue_type, summary,
     if target_versions:
         # Accept version references as dicts ({"id": ...} / {"name": ...}) or
         # plain name strings.
-        body["fields"]["customfield_10855"] = [
+        body["fields"][target_version_field()] = [
             v if isinstance(v, dict) else {"name": v} for v in target_versions]
     if parent_key:
         body["fields"]["parent"] = {"key": parent_key}

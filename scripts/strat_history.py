@@ -120,7 +120,7 @@ def labels(value):
 def rfe_change(item, own=None):
     """A change to an input field. ``own`` is a same-ticket type's label prefix: its labels are this
     station's output on the ticket, not input (as in strat_freshness.jira_rfe)."""
-    from strat_freshness import RFE_FIELDS
+    from strat_freshness import rfe_fields
 
     field = item.get("fieldId") or item["field"]
     if not isinstance(field, str):
@@ -135,7 +135,7 @@ def rfe_change(item, own=None):
             }
 
         return protected(item.get("fromString")) != protected(item.get("toString"))
-    allowed = {v.lower() for v in RFE_FIELDS} | {"targetversion", "fixversion", "version"}
+    allowed = {v.lower() for v in rfe_fields()} | {"targetversion", "fixversion", "version"}
     return name in allowed and (item.get("from"), item.get("fromString")) != (item.get("to"), item.get("toString"))
 
 

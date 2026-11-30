@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from find_strat_for_rfe import find_strat_clones  # noqa: E402
-from jira_utils import get_issue, require_env, resolve_target_versions  # noqa: E402
+from jira_utils import get_issue, require_env, target_version_field  # noqa: E402
 from lock_issues import BLOCKING_LABELS  # noqa: E402
 from strat_freshness import initialize, reusable  # noqa: E402
 from strat_history import ACTIVE_STATUSES  # noqa: E402
@@ -72,7 +72,6 @@ GATE_LABELS = {
     "strat-creator-rubric-pass": "already approved (rubric-pass)",
 }
 REFINED_LABEL = "strat-creator-auto-refined"
-TARGET_VERSION_FIELD = "customfield_10855"
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 
 
@@ -182,7 +181,7 @@ def resume_point(rfe, previous, desc):
     return "refine", None
 
 
-def expected_create_skip(rfe, settings, desc, targets=None):
+def expected_create_skip(rfe, settings, desc):
     """The reason strategy-create will skip this RFE, or None.
 
     Reproduces the skill's gates from Jira fields (its Step 2a status, release
@@ -190,13 +189,13 @@ def expected_create_skip(rfe, settings, desc, targets=None):
     pipeline-settings.yaml values the skill reads. The validator accepts a
     create skip only when it is listed here. strategy-create's reconstruction
     failure cannot be predicted from fields, so it is never expected.
-    ``targets`` is the resolved target version set (resolve_target_versions),
-    resolved here when None.
+    Release scope is a required label or any Target Version set; no version name is compared.
     """
     server, user, token = require_env()
-    fields = get_issue(server, user, token, rfe,
-                       fields=["status", "labels", "issuetype", TARGET_VERSION_FIELD]).get("fields", {})
     jql = settings.get("jql", {})
+    version_field = target_version_field(jql)
+    fields = get_issue(server, user, token, rfe,
+                       fields=["status", "labels", "issuetype", version_field]).get("fields", {})
     # A same-ticket type's project may hold other issue types too (RHAISTRAT: Features).
     issue_type = (fields.get("issuetype") or {}).get("name", "")
     if jql.get("issue_type") and issue_type != jql["issue_type"]:
@@ -205,11 +204,12 @@ def expected_create_skip(rfe, settings, desc, targets=None):
     if status in set(jql.get("excluded_statuses", [])):
         return f"RFE status: {status}"
     labels = set(fields.get("labels") or [])
-    versions = {v.get("name", "") for v in fields.get(TARGET_VERSION_FIELD) or [] if isinstance(v, dict)}
+    has_version = any(isinstance(v, dict) for v in fields.get(version_field) or [])
     required = set(jql.get("required_labels", []))
-    targets = set(resolve_target_versions(jql) if targets is None else targets)
+    # A settings file gates on Target Versions when it names the field or a static override.
+    by_version = "target_version_field" in jql or bool(jql.get("target_versions"))
     # A same-ticket type checks release scope only when its settings name one (strategy-create's rule).
-    if (required or targets or not desc.same_ticket) and not (labels & required or versions & targets):
+    if (required or by_version or not desc.same_ticket) and not (labels & required or by_version and has_version):
         return "release scope: no required label or target version"
     quality = set(jql.get("quality_labels", []))
     if quality and not labels & quality:
@@ -381,11 +381,7 @@ def main(argv, env):
         settings = yaml.safe_load((ROOT / desc.get("discovery.settings")).read_text()) or {}
         # An explicit STRAT request imports that existing strategy directly;
         # it does not rediscover an RFE or authorize a new clone.
-        gate_skips = {}
-        if lockable and not reprocess:
-            # Resolved once (one Jira read for release trains), the same list discovery used.
-            targets = set(resolve_target_versions(settings.get("jql", {})))
-            gate_skips = {k: r for k in lockable if (r := expected_create_skip(k, settings, desc, targets))}
+        gate_skips = {} if reprocess else {k: r for k in lockable if (r := expected_create_skip(k, settings, desc))}
     except Exception as exc:
         print(f"prepare-run: could not compute expected create skips, no RFE was locked: {exc}",
               file=sys.stderr)

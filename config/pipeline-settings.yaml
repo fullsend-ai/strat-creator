@@ -6,22 +6,14 @@ jql:
     - strat-creator-3.6
     - strat-creator-3.7
     - strat-creator-3.8
-  # Target Versions (cf[10855]) are OR'd with required_labels. They are resolved at
-  # runtime from RHAIRFE's live Jira version list (jira_utils.resolve_target_versions):
-  # each train selects its unreleased, unarchived versions named
-  # "<train> <EA|EAn|GA> <RHAII|RHOAI|RHELAI> RELEASE". A train that matches nothing
-  # fails the run; a train version with another name is skipped with a warning.
-  # A non-empty `target_versions` list is an explicit full override of both keys below.
-  target_version_trains:   # active release trains; quote each one ("3.10", not 3.10)
-    - "3.7"
-    - "3.8"
-  # Names the trains cannot resolve: release-level names, and values issues still hold
-  # with no backing Jira version. The durable fix for such an orphan is retargeting the
-  # issues in Jira, not this list.
-  extra_target_versions:
-    - rhai-3.7
-    - rhai-3.8
-    - "3.7 EA RHELAI RELEASE"   # orphan: no backing version (4 RFEs, 2026-11)
+  # Release scope is OR'd: a required label, or any Target Version set (cf[<field>] is not EMPTY).
+  # No version name is listed or quoted, so a Jira version rename cannot drop RFEs.
+  # A settings file that omits target_version_field has no Target Version clause.
+  target_version_field: 10855   # the Target Version custom field's number (customfield_10855)
+  # Optional emergency narrowing: a non-empty list replaces "any Target Version" with
+  # cf[<field>] in (...). Leave it unset or empty for normal operation.
+  # target_versions:
+  #   - "3.7 GA RHOAI RELEASE"
   quality_labels:      # at least one required
     - rfe-creator-autofix-rubric-pass
     - tech-reviewed
