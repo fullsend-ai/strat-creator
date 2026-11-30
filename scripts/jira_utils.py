@@ -540,16 +540,15 @@ def create_clone(server, user, token, source_key, **fields):
         keys = {link.get(side, {}).get("key", "") for link in linked
                 if link.get("type", {}).get("name") == "Cloners" for side in ("inwardIssue", "outwardIssue")
                 if link.get(side, {}).get("key", "").startswith(fields["project"] + "-")}
-        # A linked ticket of another type's issue type (an Initiative) is never this clone.
+        # The search index can lag a write, so it only supplies keys; every candidate's
+        # type and resolution come from a live GET.
+        issues = search_issues(server, user, token, f'project = "{fields["project"]}" AND labels = "{marker}"')
+        keys |= {issue["key"] for issue in issues}
         candidates = {key: get_issue(server, user, token, key, fields=["issuetype", "resolution"])["fields"]
                       for key in keys}
-        candidates = {key: found for key, found in candidates.items()
-                      if (found.get("issuetype") or {}).get("name") not in foreign}
-        issues = search_issues(server, user, token, f'project = "{fields["project"]}" AND labels = "{marker}"',
-                               fields=["resolution"])
-        for issue in issues:
-            candidates.setdefault(issue["key"], issue.get("fields") or {})
-        keys = {key for key, found in candidates.items() if not found.get("resolution")}
+        # A candidate of another type's issue type (an Initiative) is never this clone.
+        keys = {key for key, found in candidates.items()
+                if (found.get("issuetype") or {}).get("name") not in foreign and not found.get("resolution")}
         if len(keys) > 1:
             raise RuntimeError("multiple clone candidates require reconciliation")
         return next(iter(keys)) if keys else None

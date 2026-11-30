@@ -10,7 +10,7 @@ import yaml  # noqa: E402
 from jira_utils import find_processed_rfe_ids  # noqa: E402
 from strat_side_effects import digest  # noqa: E402
 
-SCRIPT =os.path.join(os.path.dirname(__file__), "..", "scripts", "clone_issue.py")
+SCRIPT = os.path.join(os.path.dirname(__file__), "..", "scripts", "clone_issue.py")
 
 
 def _env(jira):
@@ -475,3 +475,23 @@ class TestHumanInvalidatedClone:
         assert "multiple clone candidates" in result.stderr
         assert _strats(jira) == ["RHAISTRAT-7060", "RHAISTRAT-7061", "RHAISTRAT-7062"]
         assert _cloners(jira, "RHAIRFE-7060") == []
+
+    def test_stale_search_snapshot_does_not_resurrect_a_closed_clone(self, jira, monkeypatch):
+        # The search index can lag a close: it still reports the old clone as unresolved,
+        # but the live GET shows Obsolete. Resolution must come from the GET, not the search.
+        import jira_utils
+        jira.create("RHAIRFE-7070", "RFE", "Description.")
+        jira.create("RHAISTRAT-7070", "[DRAFT] Rejected", "Old.", issue_type="Feature",
+                    labels=[_marker(jira, "RHAIRFE-7070")], status="Closed", resolution="Obsolete")
+        real_search = jira_utils.search_issues
+        monkeypatch.setattr(jira_utils, "search_issues",
+                            lambda *args, **kwargs: [{"key": issue["key"], "fields": {"resolution": None}}
+                                                     for issue in real_search(*args, **kwargs)])
+
+        found = jira_utils.create_clone(
+            jira.url, "admin", "admin", "RHAIRFE-7070", project="RHAISTRAT", issue_type="Feature",
+            summary="[DRAFT] RFE", description_adf={"type": "doc", "version": 1, "content": []},
+            priority="Major", labels=[])
+
+        assert found != "RHAISTRAT-7070"
+        assert _strats(jira) == sorted(["RHAISTRAT-7070", found])
