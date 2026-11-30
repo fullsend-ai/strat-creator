@@ -96,10 +96,13 @@ TELEMETRY_SEALED="${PUBLISH_DIR}/telemetry-sealed"
 # Fullsend's run directory holds metrics.json and run-telemetry.jsonl. Fullsend
 # (v0.55.0) sets FULLSEND_RUN_DIR for validation scripts only; a post-script gets
 # FULLSEND_VALIDATED_ITERATION_DIR=<run>/iteration-N/output and starts in <run>.
-# Resolved here, before anything below changes directory.
+# The derived <run> is used only when it holds a telemetry input; otherwise the
+# starting directory decides. Resolved here, before anything below changes directory.
 TELEMETRY_RUN_DIR="${FULLSEND_RUN_DIR:-}"
-if [[ -z "${TELEMETRY_RUN_DIR}" && "${FULLSEND_VALIDATED_ITERATION_DIR%/}" == */iteration-*/output ]]; then
-  TELEMETRY_RUN_DIR="$(dirname -- "$(dirname -- "${FULLSEND_VALIDATED_ITERATION_DIR%/}")")"
+iteration_layout='^(.+)/iteration-[0-9]+/output$'
+if [[ -z "${TELEMETRY_RUN_DIR}" && "${FULLSEND_VALIDATED_ITERATION_DIR%/}" =~ ${iteration_layout} ]] \
+   && { [[ -f "${BASH_REMATCH[1]}/metrics.json" ]] || [[ -f "${BASH_REMATCH[1]}/run-telemetry.jsonl" ]]; }; then
+  TELEMETRY_RUN_DIR="${BASH_REMATCH[1]}"
 fi
 TELEMETRY_RUN_DIR="${TELEMETRY_RUN_DIR:-${PWD}}"
 seal_telemetry() {
@@ -114,10 +117,14 @@ seal_telemetry() {
       echo "WARNING: telemetry: no ${name} in the Fullsend run directory ${TELEMETRY_RUN_DIR}" >&2
     fi
   done
-  if ! python3 "${CLONE}/.fullsend/ci/fullsend-redact.py" check "${inputs}"; then
-    echo "WARNING: telemetry inputs failed the secret scan; publishing usage.json only" >&2
-    find "${inputs}" -type f -delete || return 1
-  fi
+  # Each input is scanned on its own: a hit drops that file and keeps the other.
+  for name in metrics.json run-telemetry.jsonl; do
+    if [[ -f "${inputs}/${name}" ]] \
+       && ! python3 "${CLONE}/.fullsend/ci/fullsend-redact.py" check "${inputs}/${name}"; then
+      echo "WARNING: telemetry: ${name} failed the secret scan; dropped, the other inputs are kept" >&2
+      rm -f -- "${inputs}/${name}" || return 1
+    fi
+  done
   python3 "${SHARED}/publish/telemetry_bundle.py" --out "${build}/telemetry" \
     --pipeline strat-pipeline --run-id "run-$(field run_id)" --fullsend-run-dir "${inputs}" \
     || return 1

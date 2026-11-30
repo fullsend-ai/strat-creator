@@ -372,10 +372,12 @@ def _items(node, key):
 def span_times(path):
     """(first start, last end) of the agent work in a Fullsend run-telemetry.jsonl.
 
-    The root span ("run", no parentSpanId) is left out: Fullsend writes it only
-    after the post-script, so a post-script never sees it while a caller that runs
-    after Fullsend exits does. Without it every station reports the same window,
-    from sandbox creation to the end of the agent's last step. Lines are OTLP
+    The root span ("run", no parentSpanId) is left out. Fullsend v0.55.0 has been
+    seen to write it only after the post-script, so a post-script does not see it
+    but a caller that runs after Fullsend exits does. In the runs checked, no child
+    span followed the agent's last step. Without the root span, every station
+    reports the same window: sandbox creation to the end of the agent's last step.
+    This is observed exporter behavior, not a Fullsend contract. Lines are OTLP
     trace exports, bare or in the collector's {ts, path, payload} wrapper.
     Returns (None, None) when no child span has valid times."""
     first = last = None  # only the bounds are kept, however many spans there are
@@ -397,7 +399,7 @@ def span_times(path):
                             first = int(start) if first is None else min(first, int(start))
                         if _is_int(end) and low <= int(end) < high:
                             last = int(end) if last is None else max(last, int(end))
-    if first is None or last is None:
+    if first is None or last is None or first > last:
         return None, None
     return _iso_from_nanos(first), _iso_from_nanos(last)
 
@@ -566,7 +568,7 @@ def _secret_values(env=None):
                 with open(value, encoding="utf-8") as handle:
                     contents = handle.read()
                 data = json.loads(contents)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 continue
             values.add(contents)
             private_key = data.get("private_key", "") if isinstance(data, dict) else ""

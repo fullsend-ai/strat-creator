@@ -872,8 +872,8 @@ def test_post_script_hands_off_regular_files_and_builds_the_report(host, jira, v
 def test_post_script_finds_the_run_dir_the_way_fullsend_runs_it(host, jira, validated_run):
     # Fullsend v0.55.0 starts a post-script in the run directory with
     # FULLSEND_VALIDATED_ITERATION_DIR=<run>/iteration-N/output and no FULLSEND_RUN_DIR.
-    jira.create("RHAIRFE-7204", "RFE", "Need.")
-    assert _pre(host, "single", RFE_KEY="RHAIRFE-7204").returncode == 0
+    jira.create("RHAIRFE-7206", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7206").returncode == 0
     repo, _, _ = validated_run
     run = _fullsend_run_dir(host)
     spans = [{"name": "sandbox_create", "parentSpanId": "d6fc", "startTimeUnixNano": "1795648586248000000",
@@ -903,6 +903,51 @@ def test_post_script_finds_the_run_dir_the_way_fullsend_runs_it(host, jira, vali
         "fullsend-metrics.json.gz", "fullsend-telemetry.jsonl.gz"]
 
 
+def test_post_script_prefers_an_explicit_run_dir_over_the_derived_one(host, jira, validated_run):
+    jira.create("RHAIRFE-7207", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7207").returncode == 0
+    repo, _, _ = validated_run
+    derived = host["tmp"] / "derived-run"
+    iteration = derived / "iteration-1" / "output"
+    iteration.mkdir(parents=True)
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    (derived / "metrics.json").write_text(json.dumps({**FULLSEND_METRICS, "total_cost_usd": 1.25}))
+    run = _fullsend_run_dir(host)  # cost 7.72
+    publish = host["tmp"] / "publish-explicit"
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration),
+           "FULLSEND_RUN_DIR": str(run), "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "",
+           "ORG_PULSE_URL": "", "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": str(publish)}
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, cwd=derived,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    usage = json.loads((publish / "results" / "telemetry" / "usage.json").read_text())
+    assert usage["totals"]["cost_usd"] == 7.72
+
+
+@pytest.mark.parametrize("layout", ["iteration-x/bar/output", "iteration-1/output"],
+                         ids=["path-does-not-match", "derived-dir-has-no-telemetry"])
+def test_post_script_falls_back_to_its_starting_directory(host, jira, validated_run, layout):
+    jira.create("RHAIRFE-7208", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7208").returncode == 0
+    repo, _, _ = validated_run
+    # The validated output lives outside the run directory: it must not decide.
+    elsewhere = host["tmp"] / "elsewhere"
+    iteration = elsewhere / layout
+    iteration.mkdir(parents=True)
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    run = _fullsend_run_dir(host)
+    publish = host["tmp"] / "publish-cwd"
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration),
+           "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "", "ORG_PULSE_URL": "",
+           "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": str(publish)}
+    env.pop("FULLSEND_RUN_DIR", None)
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, cwd=run,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    usage = json.loads((publish / "results" / "telemetry" / "usage.json").read_text())
+    assert (usage["source"], usage["totals"]["cost_usd"]) == ("fullsend-metrics", 7.72)
+
+
 def test_post_script_names_the_run_dir_when_it_has_no_telemetry(host, jira, validated_run):
     jira.create("RHAIRFE-7205", "RFE", "Need.")
     assert _pre(host, "single", RFE_KEY="RHAIRFE-7205").returncode == 0
@@ -921,7 +966,7 @@ def test_post_script_names_the_run_dir_when_it_has_no_telemetry(host, jira, vali
     assert f"no metrics.json in the Fullsend run directory {run}" in result.stderr
 
 
-def test_post_script_publishes_usage_only_when_telemetry_fails_the_secret_scan(host, jira, validated_run):
+def test_post_script_drops_only_the_telemetry_input_that_fails_the_secret_scan(host, jira, validated_run):
     jira.create("RHAIRFE-7202", "RFE", "Need.")
     assert _pre(host, "single", RFE_KEY="RHAIRFE-7202").returncode == 0
     repo, _, _ = validated_run
@@ -936,10 +981,14 @@ def test_post_script_publishes_usage_only_when_telemetry_fails_the_secret_scan(h
            "ORG_PULSE_URL": "", "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": ""}
     result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "failed the secret scan" in result.stderr
+    assert "run-telemetry.jsonl failed the secret scan" in result.stderr
+    assert "metrics.json failed" not in result.stderr
     telemetry = run / "publish" / "results" / "telemetry"
-    assert [p.name for p in telemetry.iterdir()] == ["usage.json"]
-    assert json.loads((telemetry / "usage.json").read_text())["source"] is None
+    usage = json.loads((telemetry / "usage.json").read_text())
+    # the cost still comes from metrics.json; the dropped span log takes the dates with it
+    assert (usage["source"], usage["totals"]["cost_usd"]) == ("fullsend-metrics", 7.72)
+    assert (usage["started_at"], usage["finished_at"]) == (None, None)
+    assert [p.name for p in (telemetry / "raw").iterdir()] == ["fullsend-metrics.json.gz"]
     assert secret not in (telemetry / "usage.json").read_text()
 
 

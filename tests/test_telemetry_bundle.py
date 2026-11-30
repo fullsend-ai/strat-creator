@@ -258,13 +258,66 @@ class TelemetryBundleTest(unittest.TestCase):
         lines = [{"resourceSpans": 5}, {"resourceSpans": [{"scopeSpans": 7}]},
                  {"resourceSpans": [{"scopeSpans": [{"spans": True}]}]}, [1, 2], "text"]
         (self.run_dir / "run-telemetry.jsonl").write_text(
-            "\n".join(json.dumps(line) for line in lines) + "\n" + "[" * 100000 + "\n")
+            "\n".join(json.dumps(line) for line in lines) + "\n" + "[" * 10**6 + "]" * 10**6 + "\n")
         out = self.tmp / "telemetry"
         self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
         usage = self.usage(out)
         self.assertEqual((usage["source"], usage["totals"]["cost_usd"]), ("fullsend-metrics", 7.720254))
         self.assertEqual((usage["started_at"], usage["finished_at"]), (None, None))
         self.assertEqual(sorted(usage["raw"]), ["raw/fullsend-metrics.json.gz", "raw/fullsend-telemetry.jsonl.gz"])
+
+    def write_spans(self, *spans):
+        (self.run_dir / "run-telemetry.jsonl").write_text("".join(
+            json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}) + "\n" for span in spans))
+
+    def test_root_spans_alone_leave_the_dates_unknown(self):
+        # both parentless forms: no parentSpanId at all, and an empty one
+        self.write_spans({"name": "run", "startTimeUnixNano": "1795666000000000000",
+                          "endTimeUnixNano": "1795668000000000000"},
+                         {"name": "run", "parentSpanId": "", "startTimeUnixNano": "1795666000000000000",
+                          "endTimeUnixNano": "1795668000000000000"})
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        self.assertEqual((self.usage(out)["started_at"], self.usage(out)["finished_at"]), (None, None))
+
+    def test_a_start_after_the_end_leaves_the_dates_unknown(self):
+        # malformed spans: the only valid start comes after the only valid end
+        self.write_spans({"parentSpanId": "ab", "startTimeUnixNano": "1795667000000000000",
+                          "endTimeUnixNano": "bad"},
+                         {"parentSpanId": "ab", "startTimeUnixNano": "bad",
+                          "endTimeUnixNano": "1795666000000000000"})
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        self.assertEqual((self.usage(out)["started_at"], self.usage(out)["finished_at"]), (None, None))
+
+    def test_span_dates_without_metrics_have_no_source(self):
+        (self.run_dir / "metrics.json").unlink()
+        self.write_spans({"parentSpanId": "ab", "startTimeUnixNano": "1795666509386862219",
+                          "endTimeUnixNano": "1795666509598926372"})
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        usage = self.usage(out)
+        self.assertEqual((usage["source"], usage["totals"]), (None, None))
+        self.assertEqual((usage["started_at"], usage["finished_at"]),
+                         ("2026-11-26T04:15:09.386Z", "2026-11-26T04:15:09.598Z"))
+
+    def test_fullsend_output_with_span_dates_is_deterministic(self):
+        self.write_spans({"parentSpanId": "ab", "startTimeUnixNano": "1795666509386862219",
+                          "endTimeUnixNano": "1795666509598926372"})
+        first, second = self.tmp / "a", self.tmp / "b"
+        for out in (first, second):
+            self.bundle.write_bundle(str(out), "p", run_id="r", fullsend_run_dir=str(self.run_dir))
+        self.assertIsNotNone(self.usage(first)["started_at"])
+        for name in ("usage.json", "raw/fullsend-metrics.json.gz", "raw/fullsend-telemetry.jsonl.gz"):
+            self.assertEqual((first / name).read_bytes(), (second / name).read_bytes(), name)
+
+    def test_an_over_deep_credential_file_does_not_stop_the_bundle(self):
+        credentials = self.tmp / "credentials.json"
+        credentials.write_text("[" * 10**6 + "]" * 10**6)  # balanced and deep: RecursionError
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = str(credentials)
+        out = self.tmp / "telemetry"
+        self.bundle.write_bundle(str(out), "p", fullsend_run_dir=str(self.run_dir))
+        self.assertEqual(self.usage(out)["source"], "fullsend-metrics")
 
     def test_claude_otel_dates_are_never_taken_from_spans(self):
         request = log_record("api_request", 1, model="claude-opus-5-5", cost_usd=0.5, request_id="r1")
