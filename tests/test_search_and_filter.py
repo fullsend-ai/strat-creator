@@ -4,11 +4,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import pytest
 from jira_utils import (
     _extract_rfe_keys_from_issues,
     find_processed_rfe_ids,
     search_issues,
 )
+from strat_side_effects import UncertainWrite
 
 
 class TestSearchIssues:
@@ -266,12 +268,12 @@ class TestExtractRfeKeysFromIssues:
 class TestFindProcessedRfeIds:
 
     def _setup_linked_pair(self, jira, rfe_key, strat_key, labels=None,
-                           status=None):
+                           status=None, resolution=None):
         """Create an RFE and RHAISTRAT issue, link them with Cloners, add labels."""
         jira.create(rfe_key, f"RFE {rfe_key}", f"Description for {rfe_key}")
         jira.create(strat_key, f"Strategy for {rfe_key}",
                      f"Strategy description for {strat_key}",
-                     status=status)
+                     status=status, resolution=resolution)
         jira.request("POST", "/rest/api/3/issueLink", {
             "type": {"name": "Cloners"},
             "inwardIssue": {"key": strat_key},
@@ -466,3 +468,83 @@ class TestFindProcessedRfeIds:
             excluded_strat_statuses=self.EXCLUDED_STATUSES,
         )
         assert "RHAIRFE-1600" in processed
+
+    # --- #136: a closed clone that is still linked is an invalidation ---
+
+    def _processed(self, jira):
+        return find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+
+    @pytest.mark.parametrize("status,resolution", [
+        ("Closed", "Obsolete"), ("Resolved", "Won't Do"), ("Closed", None), ("Resolved", None)])
+    def test_closed_linked_clone_alone_does_not_exclude(self, jira, status, resolution):
+        """A PM closes the STRAT without delinking it: the RFE stays batchable
+        so the next create builds a replacement."""
+        self._setup_linked_pair(jira, "RHAIRFE-1700", "RHAISTRAT-2700",
+                                status=status, resolution=resolution)
+        assert "RHAIRFE-1700" not in self._processed(jira)
+
+    def test_several_closed_linked_clones_do_not_exclude(self, jira):
+        self._setup_linked_pair(jira, "RHAIRFE-1710", "RHAISTRAT-2710",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1710", "RHAISTRAT-2711",
+                                status="Resolved", resolution="Won't Do")
+        assert "RHAIRFE-1710" not in self._processed(jira)
+
+    def test_closed_clone_is_not_counted_as_the_open_replacement(self, jira):
+        """Two closed clones and one open unlabeled replacement: the
+        replacement is the only open clone, so the override still applies;
+        one closed clone beside two open ones does not hide the ambiguity."""
+        self._setup_linked_pair(jira, "RHAIRFE-1720", "RHAISTRAT-2720",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1720", "RHAISTRAT-2721",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1720", "RHAISTRAT-2722",
+                                status="New")
+        self._setup_linked_pair(jira, "RHAIRFE-1730", "RHAISTRAT-2730",
+                                status="Closed", resolution="Obsolete",
+                                labels=["strat-creator-needs-attention"])
+        self._setup_linked_pair(jira, "RHAIRFE-1730", "RHAISTRAT-2731",
+                                status="Closed", resolution="Obsolete")
+        processed = self._processed(jira)
+        assert "RHAIRFE-1720" not in processed
+        assert "RHAIRFE-1730" in processed  # the skip label still excludes
+
+    @pytest.mark.parametrize("status", ["In Progress", "Review", "Release Pending"])
+    def test_unresolved_active_clone_still_excludes(self, jira, status):
+        self._setup_linked_pair(jira, "RHAIRFE-1740", "RHAISTRAT-2740",
+                                status=status)
+        self._setup_linked_pair(jira, "RHAIRFE-1750", "RHAISTRAT-2750",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1750", "RHAISTRAT-2751",
+                                status=status)
+        processed = self._processed(jira)
+        assert "RHAIRFE-1740" in processed
+        assert "RHAIRFE-1750" in processed  # live work beside a closed clone
+
+    @pytest.mark.parametrize("label", ["strat-creator-rubric-pass",
+                                       "strat-creator-needs-attention",
+                                       "strat-creator-processing"])
+    def test_skip_labeled_clones_keep_excluding(self, jira, label):
+        self._setup_linked_pair(jira, "RHAIRFE-1760", "RHAISTRAT-2760",
+                                status="Closed", resolution="Obsolete",
+                                labels=[label])
+        self._setup_linked_pair(jira, "RHAIRFE-1770", "RHAISTRAT-2770",
+                                status="New", labels=[label])
+        processed = self._processed(jira)
+        assert "RHAIRFE-1760" in processed
+        assert "RHAIRFE-1770" in processed
+
+    @pytest.mark.parametrize("status", ["In Progress", "New"])
+    def test_resolution_on_non_terminal_clone_stops_for_reconciliation(self, jira, status):
+        """A resolution on a non-terminal status contradicts itself: stop,
+        neither count it as live work nor as an invalidation or replacement."""
+        self._setup_linked_pair(jira, "RHAIRFE-1780", "RHAISTRAT-2780",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1780", "RHAISTRAT-2781",
+                                status=status, resolution="Obsolete")
+        with pytest.raises(UncertainWrite, match="RHAISTRAT-2781.*not terminal"):
+            self._processed(jira)

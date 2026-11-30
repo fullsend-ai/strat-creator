@@ -218,6 +218,19 @@ def test_uncertain_absence_does_not_repost(tmp_path, monkeypatch):
     assert writes == [1]
 
 
+def test_verified_result_that_no_longer_reconciles_is_named(tmp_path, monkeypatch):
+    # #136: a verified write did land; the stop names it instead of claiming it never showed.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STRAT_EFFECTS_DIR", str(tmp_path / "effects"))
+    monkeypatch.setenv("STRAT_RUN_ID", "run")
+    writes = []
+    assert perform("local", "clone", "RHAIRFE-1", "body", lambda: "RHAISTRAT-9", writes.append) == "RHAISTRAT-9"
+    with pytest.raises(UncertainWrite, match="previously verified RHAISTRAT-9 no longer reconciles") as stop:
+        perform("local", "clone", "RHAIRFE-1", "body", lambda: None, writes.append)
+    assert stop.value.previous == "RHAISTRAT-9"
+    assert writes == []  # still a stop for a human, never a second write
+
+
 def test_changed_retry_summary_is_rejected(tmp_path, jira, monkeypatch):
     workspace(tmp_path, jira)
     monkeypatch.chdir(tmp_path)

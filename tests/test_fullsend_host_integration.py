@@ -1207,6 +1207,31 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
     assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) is None
 
 
+@pytest.mark.parametrize("clones,expected", [
+    # #136: a closed clone is invalidated, so Path B builds a replacement; no skip.
+    ([("Closed", [])], None),
+    ([("Resolved", ["strat-creator-rubric-pass"]), ("Closed", [])], None),
+    ([("Closed", []), ("New", [])], None),
+    # Live work beside a closed clone still skips.
+    ([("Closed", []), ("In Progress", [])], "existing STRAT(s) in active/completed state"),
+    ([("Review", [])], "existing STRAT(s) in active/completed state"),
+    ([("Closed", []), ("New", []), ("New", [])], "multiple open STRATs"),
+])
+def test_expected_skip_treats_a_closed_clone_as_invalidated(monkeypatch, clones, expected):
+    sys.path.insert(0, str(SHARED))
+    import prepare_run
+
+    monkeypatch.setattr(prepare_run, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(prepare_run, "get_issue", lambda *a, **k: {"fields": {
+        "status": {"name": "New"}, "labels": ["strat-creator-3.7", "tech-reviewed"]}})
+    monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: [
+        {"key": f"RHAISTRAT-{n}", "status": status, "labels": labels} for n, (status, labels) in enumerate(clones)])
+    settings = {"jql": {"required_labels": ["strat-creator-3.7"], "quality_labels": ["tech-reviewed"],
+                        "excluded_statuses": ["Closed"], "target_versions": []}}
+    rfe = prepare_run.load_types().get("rfe-strategy")
+    assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) == expected
+
+
 def test_same_ticket_gates_read_the_initiative_itself(monkeypatch):
     sys.path.insert(0, str(SHARED))
     import prepare_run

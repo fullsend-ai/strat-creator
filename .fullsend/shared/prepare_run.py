@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from find_strat_for_rfe import find_strat_clones  # noqa: E402
-from jira_utils import get_issue, require_env  # noqa: E402
+from jira_utils import CLONE_TERMINAL_STATUSES, get_issue, require_env  # noqa: E402
 from lock_issues import BLOCKING_LABELS  # noqa: E402
 from strat_freshness import initialize, reusable  # noqa: E402
 from strat_history import ACTIVE_STATUSES  # noqa: E402
@@ -218,7 +218,9 @@ def expected_create_skip(rfe, settings, desc):
         if excluded:
             return f"excluded label: {', '.join(sorted(excluded))}"
         return None  # nothing is cloned; the processed labels are resume_point's gates
-    clones = find_strat_clones(server, user, token, rfe)
+    # A clone a person closed is invalidated, not done work: with nothing else, Path B
+    # builds a replacement (create_clone neither adopts nor relinks the closed one).
+    clones = [c for c in find_strat_clones(server, user, token, rfe) if c["status"] not in CLONE_TERMINAL_STATUSES]
     open_clones = [c for c in clones if c["status"] not in ACTIVE_STATUSES]
     if clones and not open_clones:
         return "existing STRAT(s) in active/completed state"

@@ -398,8 +398,10 @@ class TestHumanInvalidatedClone:
 
         result = _run(jira, ["RHAIRFE-7015", "--target-project", "RHAISTRAT"], env, cwd=tmp_path)
         assert result.returncode != 0
-        assert "clone RHAIRFE-7015: previous write is not visible" in result.stderr
-        assert "reconcile before repeating" in result.stderr
+        # #136: the write is visible; the message names the clone a person closed.
+        assert (f"clone RHAIRFE-7015: previously verified clone {old} was closed by a human "
+                "(status 'Closed', resolution 'Obsolete'); reconcile before repeating") in result.stderr
+        assert "previous write is not visible" not in result.stderr
         assert _strats(jira) == [old]
         assert _cloners(jira, "RHAIRFE-7015") == []
 
@@ -442,14 +444,14 @@ class TestHumanInvalidatedClone:
         assert _strats(jira) == ["RHAISTRAT-7040"]
 
     def test_linked_closed_clone_and_replacement_agree_with_find_processed(self, jira):
-        # A closed clone that is still linked: batching excludes the RFE until one open,
-        # unlabeled replacement exists; clone recovery resolves to that same replacement.
+        # A closed clone that is still linked (#136): batching keeps the RFE so a replacement
+        # is created; clone recovery resolves to that same replacement.
         marker = _marker(jira, "RHAIRFE-7050")
         jira.create("RHAIRFE-7050", "RFE", "Description.")
         jira.create("RHAISTRAT-7050", "[DRAFT] Rejected", "Old.", issue_type="Feature",
                     labels=[marker], status="Closed", resolution="Obsolete")
         _link(jira, "RHAISTRAT-7050", "RHAIRFE-7050")
-        assert "RHAIRFE-7050" in _processed(jira)
+        assert "RHAIRFE-7050" not in _processed(jira)
 
         result = _run(jira, ["RHAIRFE-7050", "--target-project", "RHAISTRAT"])
         assert result.returncode == 0, f"stderr: {result.stderr}"
@@ -462,6 +464,28 @@ class TestHumanInvalidatedClone:
         assert retry.returncode == 0, f"stderr: {retry.stderr}"
         assert retry.stdout.strip() == new
         assert _strats(jira) == sorted(["RHAISTRAT-7050", new])
+
+    def test_closed_without_delink_gets_a_replacement(self, jira):
+        # #136: the PM closes the STRAT as Obsolete and leaves the Cloners link in place.
+        jira.create("RHAIRFE-7055", "Edited RFE", "Re-approved after its STRAT was rejected.")
+        first = _run(jira, ["RHAIRFE-7055", "--target-project", "RHAISTRAT"])
+        assert first.returncode == 0, f"stderr: {first.stderr}"
+        old = first.stdout.strip()
+        assert "RHAIRFE-7055" not in _processed(jira)  # open, unlabeled: still to process
+        _close_obsolete(jira, old)
+        assert "RHAIRFE-7055" not in _processed(jira)  # no batching deadlock
+
+        result = _run(jira, ["RHAIRFE-7055", "--target-project", "RHAISTRAT"])
+        assert result.returncode == 0, f"stderr: {result.stderr}"
+        new = result.stdout.strip()
+        assert new != old
+        assert _cloners(jira, "RHAIRFE-7055") == sorted([old, new])  # old kept, not relinked twice
+        assert jira.get(old)["fields"]["resolution"]["name"] == "Obsolete"
+
+        # Once the pipeline labels the replacement, the RFE is processed again.
+        jira.request("PUT", f"/rest/api/3/issue/{new}",
+                     {"update": {"labels": [{"add": "strat-creator-rubric-pass"}]}})
+        assert "RHAIRFE-7055" in _processed(jira)
 
     def test_multiple_unresolved_candidates_still_require_reconciliation(self, jira):
         # Discarding resolved candidates must not hide genuine ambiguity.

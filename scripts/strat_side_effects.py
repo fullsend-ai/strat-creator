@@ -145,7 +145,14 @@ def perform(server, kind, target, payload, read, write, guard=None, slot=None):
                               "status": "verified", "result": found})
             return found
         if record and record.get("status") != "rejected":
-            raise UncertainWrite(f"{kind} {target}: previous write is not visible; reconcile before repeating")
+            previous = record.get("result") if record.get("status") == "verified" else None
+            if not isinstance(previous, str):
+                raise UncertainWrite(f"{kind} {target}: previous write is not visible; reconcile before repeating")
+            # The write landed and was verified; something changed it since. Name what to check.
+            error = UncertainWrite(f"{kind} {target}: previously verified {previous} no longer reconciles; "
+                                   "reconcile before repeating")
+            error.previous = previous
+            raise error
         if path:
             atomic(path, {"contract": CONTRACT, "run_id": data["run_id"], "identity": identity,
                           "status": "pending"})

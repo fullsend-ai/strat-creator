@@ -67,6 +67,8 @@ Queries RHAISTRAT to find RFEs that already have processed or active strategies,
 - Have a skip label: `strat-creator-rubric-pass`, `strat-creator-needs-attention` or `strat-creator-processing`
 - Are in an active/completed status: `In Progress`, `Review`, `Release Pending`, `Closed`, `Resolved`
 
+A `Closed`/`Resolved` STRAT is one a person invalidated, so its status alone no longer excludes the RFE. If none of the RFE's STRATs has a skip label, an active status or an open status, the RFE stays batchable and `strategy-create` builds a replacement, even if the closed STRAT is still linked.
+
 After both stages, the first `batch_size` (default 10) remaining RFEs are selected.
 
 ### Known Pre-Filter Gaps

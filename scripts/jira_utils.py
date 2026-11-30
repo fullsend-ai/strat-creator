@@ -320,6 +320,26 @@ def _count_rfe_clones_from_issues(issues, desc=None):
     return collections.Counter(_linked_input_keys(issues, desc))
 
 
+def _split_invalidated_clones(issues, desc=None, inputs=None):
+    """(live, invalidated) by create_clone's own clone_invalidated() predicate.
+
+    Only an issue that links an input (one of ``inputs``, when given) is classified; any
+    other issue stays live. A contradictory clone (resolution on a non-terminal status, or
+    the field missing) raises UncertainWrite for reconciliation instead of being counted.
+    """
+    foreign = foreign_issue_types(desc)
+    live, invalidated = [], []
+    for issue in issues:
+        fields = issue.get("fields", {})
+        linked = set() if (fields.get("issuetype") or {}).get("name") in foreign else {
+            key for link in fields.get("issuelinks", []) if (key := _linked_input_key(link, desc))}
+        if linked and (inputs is None or linked & inputs) and clone_invalidated(issue["key"], fields):
+            invalidated.append(issue)
+        else:
+            live.append(issue)
+    return live, invalidated
+
+
 def find_processed_rfe_ids(server, user, token, skip_labels,
                            excluded_strat_statuses=None,
                            strat_project=None, desc=None):
@@ -334,6 +354,15 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     is un-excluded so the replacement clone can be processed. This
     handles the case where an old clone was closed/rejected and a new
     one was created as a replacement.
+
+    Invalidated: a clone a person closed (create_clone's clone_invalidated:
+    Closed/Resolved, or a resolution) excludes its RFE only while something
+    else does. With no live excluded-status clone, no skip-labeled clone and
+    no open clone, the RFE is un-excluded so the next create builds a
+    replacement even when the closed clone is still linked. Unresolved
+    active clones (In Progress, Review, Release Pending) still exclude; a
+    contradictory clone (resolution on a non-terminal status) raises
+    UncertainWrite for reconciliation.
 
     ``desc`` is the work type (default rfe-strategy): ``strat_project`` defaults to its
     identity.jira.project and its inputs[0].relation is the link walked. A ``self`` relation (the
@@ -357,27 +386,34 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
                          f"{d.get('inputs.0.relation.kind')!r}; pass --include-processed")
     strat_project = strat_project or d.get("identity.jira.project")
     processed = set()
+    labeled_rfes = live_rfes = invalidated_rfes = set()
 
     if skip_labels:
         label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
         jql = f"project = {strat_project} AND ({label_clause})"
         issues = search_issues(server, user, token, jql,
                                fields=["issuelinks", "issuetype"])
-        processed |= _extract_rfe_keys_from_issues(issues, d)
+        labeled_rfes = _extract_rfe_keys_from_issues(issues, d)
+        processed |= labeled_rfes
 
     if excluded_strat_statuses:
         status_clause = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         jql = f"project = {strat_project} AND status IN ({status_clause})"
         issues = search_issues(server, user, token, jql,
-                               fields=["issuelinks", "issuetype"])
-        processed |= _extract_rfe_keys_from_issues(issues, d)
+                               fields=["issuelinks", "issuetype", "status", "resolution"])
+        live, invalidated = _split_invalidated_clones(issues, d)
+        live_rfes = _extract_rfe_keys_from_issues(live, d)
+        invalidated_rfes = _extract_rfe_keys_from_issues(invalidated, d)
+        processed |= live_rfes | invalidated_rfes
 
     if processed and excluded_strat_statuses:
         sc = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         open_jql = (f"project = {strat_project} "
                     f"AND status NOT IN ({sc})")
         open_issues = search_issues(server, user, token, open_jql,
-                                    fields=["issuelinks", "labels", "issuetype"])
+                                    fields=["issuelinks", "labels", "issuetype", "status", "resolution"])
+        # A closed clone is never the open replacement; a resolved open one is contradictory.
+        open_issues, _ = _split_invalidated_clones(open_issues, d, inputs=processed)
         open_counts = _count_rfe_clones_from_issues(open_issues, d)
 
         unlabeled_rfes = set()
@@ -397,6 +433,12 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
 
         for rfe_key in unlabeled_rfes:
             if open_counts.get(rfe_key) == 1 and rfe_key in processed:
+                processed.discard(rfe_key)
+
+        # Every excluding clone was invalidated by a person and nothing is open: the next
+        # create builds the replacement (create_clone neither adopts nor relinks the old one).
+        for rfe_key in invalidated_rfes - live_rfes - labeled_rfes:
+            if not open_counts.get(rfe_key):
                 processed.discard(rfe_key)
 
     return processed
@@ -557,8 +599,10 @@ def create_clone(server, user, token, source_key, **fields):
     fields = dict(fields)
     fields["labels"] = sorted(set(fields.get("labels", [])) | {marker})
     foreign = foreign_issue_types()
+    closed = {}  # the last read's invalidated candidates, to name one in a reconcile stop
 
     def read():
+        closed.clear()
         linked = get_issue(server, user, token, source_key, fields=["issuelinks"])["fields"].get("issuelinks", [])
         keys = {link.get(side, {}).get("key", "") for link in linked
                 if link.get("type", {}).get("name") == "Cloners" for side in ("inwardIssue", "outwardIssue")
@@ -579,15 +623,26 @@ def create_clone(server, user, token, source_key, **fields):
                     continue
                 raise
         # A candidate of another type's issue type (an Initiative) is never this clone.
-        keys = {key for key, found in candidates.items()
-                if (found.get("issuetype") or {}).get("name") not in foreign
-                and not clone_invalidated(key, found)}
+        candidates = {key: found for key, found in candidates.items()
+                      if (found.get("issuetype") or {}).get("name") not in foreign}
+        closed.update((key, found) for key, found in candidates.items() if clone_invalidated(key, found))
+        keys = set(candidates) - set(closed)
         if len(keys) > 1:
             raise RuntimeError("multiple clone candidates require reconciliation")
         return next(iter(keys)) if keys else None
-    return perform(server, "clone", source_key, fields, read,
-                   lambda: create_issue(server, user, token, **fields),
-                   lambda data: check_owner(server, user, token, source_key, data), slot=fields["project"])
+    try:
+        return perform(server, "clone", source_key, fields, read,
+                       lambda: create_issue(server, user, token, **fields),
+                       lambda data: check_owner(server, user, token, source_key, data), slot=fields["project"])
+    except UncertainWrite as error:
+        previous = getattr(error, "previous", None)
+        if previous not in closed:
+            raise
+        # Same stop, but the write is visible: a person closed this run's verified clone.
+        state = f"status {closed[previous]['status'].get('name')!r}, resolution " + repr(
+            (closed[previous]["resolution"] or {}).get("name"))
+        raise UncertainWrite(f"clone {source_key}: previously verified clone {previous} was closed by a "
+                             f"human ({state}); reconcile before repeating") from error
 
 
 def create_issue(server, user, token, project, issue_type, summary,
