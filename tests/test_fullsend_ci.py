@@ -114,6 +114,13 @@ def test_default_and_published_batch_inputs():
     assert result["publish"] == "1"
 
 
+def test_derived_sandbox_image_restores_non_root_user():
+    # The last USER directive wins; root is only for the package-install step.
+    lines = (ROOT / ".fullsend/ci/fullsend-sandbox.Containerfile").read_text().splitlines()
+    users = [line.split()[1] for line in lines if line.split()[:1] == ["USER"]]
+    assert users[-1] == "sandbox"
+
+
 @pytest.fixture
 def ci_consumer(tmp_path):
     source = tmp_path / "source"
