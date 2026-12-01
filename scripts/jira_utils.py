@@ -320,6 +320,14 @@ def _count_rfe_clones_from_issues(issues, desc=None):
     return collections.Counter(_linked_input_keys(issues, desc))
 
 
+HUMAN_SIGN_OFF_LABEL = "strat-creator-human-sign-off"
+
+
+def _label_names(fields):
+    return {label.get("name", label) if isinstance(label, dict) else label
+            for label in fields.get("labels") or []}
+
+
 def _split_invalidated_clones(issues, desc=None, inputs=None):
     """(live, invalidated) by create_clone's own clone_invalidated() predicate.
 
@@ -357,12 +365,14 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
 
     Invalidated: a clone a person closed (create_clone's clone_invalidated:
     Closed/Resolved, or a resolution) excludes its RFE only while something
-    else does. With no live excluded-status clone, no skip-labeled clone and
-    no open clone, the RFE is un-excluded so the next create builds a
-    replacement even when the closed clone is still linked. Unresolved
-    active clones (In Progress, Review, Release Pending) still exclude; a
-    contradictory clone (resolution on a non-terminal status) raises
-    UncertainWrite for reconciliation.
+    else does. With no live excluded-status clone, no skip-labeled clone, no
+    human-signed-off clone and no open clone, the RFE is un-excluded so the
+    next create builds a replacement even when the closed clone is still
+    linked. Unresolved active clones (In Progress, Review, Release Pending)
+    still exclude. A contradictory clone (resolution on a non-terminal
+    status) raises UncertainWrite for reconciliation, but only when its RFE
+    is already excluded for another reason: the open-clone check runs for
+    RFEs in the processed set, so a lone contradictory open clone is not seen.
 
     ``desc`` is the work type (default rfe-strategy): ``strat_project`` defaults to its
     identity.jira.project and its inputs[0].relation is the link walked. A ``self`` relation (the
@@ -386,7 +396,7 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
                          f"{d.get('inputs.0.relation.kind')!r}; pass --include-processed")
     strat_project = strat_project or d.get("identity.jira.project")
     processed = set()
-    labeled_rfes, live_rfes, invalidated_rfes = set(), set(), set()
+    labeled_rfes, live_rfes, invalidated_rfes, signed_off_rfes = set(), set(), set(), set()
 
     if skip_labels:
         label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
@@ -400,10 +410,14 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
         status_clause = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         jql = f"project = {strat_project} AND status IN ({status_clause})"
         issues = search_issues(server, user, token, jql,
-                               fields=["issuelinks", "issuetype", "status", "resolution"])
+                               fields=["issuelinks", "issuetype", "status", "resolution", "labels"])
         live, invalidated = _split_invalidated_clones(issues, d)
         live_rfes = _extract_rfe_keys_from_issues(live, d)
         invalidated_rfes = _extract_rfe_keys_from_issues(invalidated, d)
+        # human-sign-off is not a skip label, but it still gates a closed clone (Path A).
+        signed_off_rfes = _extract_rfe_keys_from_issues(
+            [issue for issue in invalidated
+             if HUMAN_SIGN_OFF_LABEL in _label_names(issue.get("fields", {}))], d)
         processed |= live_rfes | invalidated_rfes
 
     if processed and excluded_strat_statuses:
@@ -437,7 +451,7 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
 
         # Every excluding clone was invalidated by a person and nothing is open: the next
         # create builds the replacement (create_clone neither adopts nor relinks the old one).
-        for rfe_key in invalidated_rfes - live_rfes - labeled_rfes:
+        for rfe_key in invalidated_rfes - live_rfes - labeled_rfes - signed_off_rfes:
             if not open_counts.get(rfe_key):
                 processed.discard(rfe_key)
 

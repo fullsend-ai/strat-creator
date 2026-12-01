@@ -415,6 +415,37 @@ class TestFindProcessedRfeIds:
         )
         assert "RHAIRFE-1250" in processed
 
+    def test_no_override_all_closed_with_human_sign_off(self, jira):
+        """A closed clone whose only gate label is human-sign-off, no open
+        clone -- stay excluded (human-sign-off is not a skip label, but
+        expected_create_skip and Path A block replacement)."""
+        self._setup_linked_pair(jira, "RHAIRFE-1260", "RHAISTRAT-2260",
+                                labels=["strat-creator-human-sign-off"],
+                                status="Closed")
+
+        processed = find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+        assert "RHAIRFE-1260" in processed
+
+    def test_override_human_signed_off_closed_with_one_open_replacement(self, jira):
+        """Closed human-signed-off clone beside exactly one open unlabeled
+        clone -- the open clone is the replacement, RFE is not excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1270", "RHAISTRAT-2270",
+                                labels=["strat-creator-human-sign-off"],
+                                status="Closed")
+        self._setup_linked_pair(jira, "RHAIRFE-1270", "RHAISTRAT-2271",
+                                status="New")
+
+        processed = find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+        assert "RHAIRFE-1270" not in processed
+
     def test_no_override_open_clone_has_skip_label(self, jira):
         """Old clone closed, new clone has a skip label -- already
         processed, stay excluded."""
