@@ -328,24 +328,47 @@ def _label_names(fields):
             for label in fields.get("labels") or []}
 
 
+PROVENANCE_LABEL = "strat-creator-auto-created"
+CLONE_MARKER_PREFIX = "strat-creator-clone-"
+
+
+def _pipeline_made(issue):
+    """True when the pipeline created this clone (provenance label or clone marker label)."""
+    return any(label == PROVENANCE_LABEL or label.startswith(CLONE_MARKER_PREFIX)
+               for label in _label_names(issue.get("fields", {})))
+
+
 def _split_invalidated_clones(issues, desc=None, inputs=None):
-    """(live, invalidated) by create_clone's own clone_invalidated() predicate.
+    """(live, invalidated, contradictory) by create_clone's own clone_invalidated() predicate.
 
     Only an issue that links an input (one of ``inputs``, when given) is classified; any
     other issue stays live. A contradictory clone (resolution on a non-terminal status, or
-    the field missing) raises UncertainWrite for reconciliation instead of being counted.
+    the field missing) is neither live nor invalidated: it is returned, with the input keys it
+    links, as ``(issue, input_keys, message)`` so the caller can quarantine those inputs
+    instead of halting discovery for every ticket.
     """
     foreign = foreign_issue_types(desc)
-    live, invalidated = [], []
+    live, invalidated, contradictory = [], [], []
     for issue in issues:
         fields = issue.get("fields", {})
         linked = set() if (fields.get("issuetype") or {}).get("name") in foreign else {
             key for link in fields.get("issuelinks", []) if (key := _linked_input_key(link, desc))}
-        if linked and (inputs is None or linked & inputs) and clone_invalidated(issue["key"], fields):
-            invalidated.append(issue)
-        else:
+        if not linked or (inputs is not None and not linked & inputs):
             live.append(issue)
-    return live, invalidated
+            continue
+        try:
+            invalid = clone_invalidated(issue["key"], fields)
+        except UncertainWrite as error:
+            contradictory.append((issue, linked, str(error)))
+            continue
+        (invalidated if invalid else live).append(issue)
+    return live, invalidated, contradictory
+
+
+def _warn_contradictory(contradictory):
+    for issue, linked, message in contradictory:
+        print(f"WARNING: {message}; RFE {', '.join(sorted(linked))} stays excluded until {issue['key']} is "
+              "reconciled", file=sys.stderr)
 
 
 def find_processed_rfe_ids(server, user, token, skip_labels,
@@ -370,9 +393,15 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     next create builds a replacement even when the closed clone is still
     linked. Unresolved active clones (In Progress, Review, Release Pending)
     still exclude. A contradictory clone (resolution on a non-terminal
-    status) raises UncertainWrite for reconciliation, but only when its RFE
-    is already excluded for another reason: the open-clone check runs for
-    RFEs in the processed set, so a lone contradictory open clone is not seen.
+    status, e.g. a shipped Release Pending + Done STRAT) never halts discovery: its
+    RFE stays excluded and a warning naming the clone goes to stderr. Open clones are
+    checked only for RFEs already in the processed set, so a lone contradictory open
+    clone is not seen.
+
+    The release applies only when every invalidated clone that excludes the RFE was
+    created by the pipeline (the ``strat-creator-auto-created`` label or a
+    ``strat-creator-clone-*`` marker label); legacy or manually created closed STRATs
+    keep excluding their RFE.
 
     ``desc`` is the work type (default rfe-strategy): ``strat_project`` defaults to its
     identity.jira.project and its inputs[0].relation is the link walked. A ``self`` relation (the
@@ -397,6 +426,7 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     strat_project = strat_project or d.get("identity.jira.project")
     processed = set()
     labeled_rfes, live_rfes, invalidated_rfes, signed_off_rfes = set(), set(), set(), set()
+    unprovenanced_rfes, quarantined_rfes = set(), set()
 
     if skip_labels:
         label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
@@ -411,13 +441,20 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
         jql = f"project = {strat_project} AND status IN ({status_clause})"
         issues = search_issues(server, user, token, jql,
                                fields=["issuelinks", "issuetype", "status", "resolution", "labels"])
-        live, invalidated = _split_invalidated_clones(issues, d)
-        live_rfes = _extract_rfe_keys_from_issues(live, d)
+        live, invalidated, contradictory = _split_invalidated_clones(issues, d)
+        # A contradictory clone (e.g. Release Pending + Done, which shipped strategies really are)
+        # stops only its RFE: it is kept as live work, so the RFE stays excluded as before.
+        _warn_contradictory(contradictory)
+        live_rfes = _extract_rfe_keys_from_issues(live, d) | {
+            key for _, linked, _ in contradictory for key in linked}
         invalidated_rfes = _extract_rfe_keys_from_issues(invalidated, d)
         # human-sign-off is not a skip label, but it still gates a closed clone (Path A).
         signed_off_rfes = _extract_rfe_keys_from_issues(
             [issue for issue in invalidated
              if HUMAN_SIGN_OFF_LABEL in _label_names(issue.get("fields", {}))], d)
+        # Only clones the pipeline made are released; a legacy or manual closed STRAT keeps excluding.
+        unprovenanced_rfes = _extract_rfe_keys_from_issues(
+            [issue for issue in invalidated if not _pipeline_made(issue)], d)
         processed |= live_rfes | invalidated_rfes
 
     if processed and excluded_strat_statuses:
@@ -427,7 +464,10 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
         open_issues = search_issues(server, user, token, open_jql,
                                     fields=["issuelinks", "labels", "issuetype", "status", "resolution"])
         # A closed clone is never the open replacement; a resolved open one is contradictory.
-        open_issues, _ = _split_invalidated_clones(open_issues, d, inputs=processed)
+        open_issues, _, contradictory = _split_invalidated_clones(open_issues, d, inputs=processed)
+        # A contradictory open clone is not counted, and its RFE stays excluded.
+        _warn_contradictory(contradictory)
+        quarantined_rfes = {key for _, linked, _ in contradictory for key in linked}
         open_counts = _count_rfe_clones_from_issues(open_issues, d)
 
         unlabeled_rfes = set()
@@ -451,9 +491,13 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
 
         # Every excluding clone was invalidated by a person and nothing is open: the next
         # create builds the replacement (create_clone neither adopts nor relinks the old one).
-        for rfe_key in invalidated_rfes - live_rfes - labeled_rfes - signed_off_rfes:
+        # The pipeline must have made every such clone: Jira holds legacy closed STRATs this
+        # pipeline never owned, and creating a replacement for them is hard to undo.
+        released = invalidated_rfes - live_rfes - labeled_rfes - signed_off_rfes - unprovenanced_rfes
+        for rfe_key in released:
             if not open_counts.get(rfe_key):
                 processed.discard(rfe_key)
+        processed |= quarantined_rfes
 
     return processed
 
@@ -656,7 +700,7 @@ def create_clone(server, user, token, source_key, **fields):
         state = f"status {closed[previous]['status'].get('name')!r}, resolution " + repr(
             (closed[previous]["resolution"] or {}).get("name"))
         raise UncertainWrite(f"clone {source_key}: previously verified clone {previous} was closed by a "
-                             f"human ({state}); reconcile before repeating") from error
+                             f"human ({state}); reconcile before repeating", previous=previous) from error
 
 
 def create_issue(server, user, token, project, issue_type, summary,

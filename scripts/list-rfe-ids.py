@@ -148,9 +148,14 @@ def main():
         excluded_strat_statuses = settings.get("excluded_strat_statuses", [])
         if skip_labels or excluded_strat_statuses:
             server, user, token = require_env()
-            processed = find_processed_rfe_ids(
-                server, user, token, skip_labels,
-                excluded_strat_statuses=excluded_strat_statuses, desc=work_type)
+            from strat_side_effects import UncertainWrite
+            try:
+                processed = find_processed_rfe_ids(
+                    server, user, token, skip_labels,
+                    excluded_strat_statuses=excluded_strat_statuses, desc=work_type)
+            except UncertainWrite as error:
+                print(f"Error: {error}", file=sys.stderr)
+                sys.exit(2)
             excluded_ids = [i for i in ids if i in processed]
             ids = [i for i in ids if i not in processed]
             if excluded_ids:
