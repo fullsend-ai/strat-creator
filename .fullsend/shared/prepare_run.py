@@ -161,7 +161,11 @@ def resume_point(rfe, previous, desc):
         if REFINED_LABEL not in labels and not labels & set(GATE_LABELS):
             return "create", None
     else:
-        clones = [c for c in find_strat_clones(server, user, token, rfe) if c["status"] not in ACTIVE_STATUSES]
+        all_clones = find_strat_clones(server, user, token, rfe)
+        for clone in all_clones:  # a contradictory clone stops the RFE, as in batch discovery
+            if clone.get("contradiction"):
+                return None, f"{clone['key']} contradictory clone state: {clone['contradiction']}"
+        clones = [c for c in all_clones if c["status"] not in ACTIVE_STATUSES]
         if len(clones) != 1:
             return "create", None  # none: Path B clone; several: strategy-create skips and records why
         strat, labels = clones[0]["key"], set(clones[0]["labels"])
@@ -219,6 +223,11 @@ def expected_create_skip(rfe, settings, desc):
             return f"excluded label: {', '.join(sorted(excluded))}"
         return None  # nothing is cloned; the processed labels are resume_point's gates
     all_clones = find_strat_clones(server, user, token, rfe)
+    # A clone whose resolution contradicts its status stops this RFE for reconciliation, as batch
+    # discovery quarantines it, even beside an open replacement.
+    for clone in all_clones:
+        if clone.get("contradiction"):
+            return f"{clone['key']} contradictory clone state: {clone['contradiction']}"
     # A clone a person closed is invalidated, not done work: with nothing else, Path B
     # builds a replacement (create_clone neither adopts nor relinks the closed one).
     clones = [c for c in all_clones if c["status"] not in CLONE_TERMINAL_STATUSES]

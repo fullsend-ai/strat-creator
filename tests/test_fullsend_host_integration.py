@@ -1261,6 +1261,48 @@ def test_expected_skip_treats_a_closed_clone_as_invalidated(monkeypatch, clones,
     assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) == expected
 
 
+@pytest.mark.parametrize("clones", [
+    # A Release Pending clone resolved Done beside one open replacement: batching excludes the RFE.
+    [("Release Pending", "Done"), ("New", None)],
+    # A lone open clone that carries a resolution.
+    [("New", "Done")],
+])
+def test_a_contradictory_clone_stops_the_explicit_and_resume_paths(monkeypatch, clones):
+    """#136: explicit single-RFE and resume runs quarantine what batch discovery quarantines."""
+    sys.path.insert(0, str(SHARED))
+    import prepare_run
+
+    monkeypatch.setattr(prepare_run, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(prepare_run, "get_issue", lambda *a, **k: {"fields": {
+        "status": {"name": "New"}, "labels": ["strat-creator-3.7", "tech-reviewed"]}})
+    found = [{"key": f"RHAISTRAT-{n}", "status": status, "labels": [],
+              "contradiction": f"clone candidate RHAISTRAT-{n}: resolution set but status {status!r} is not terminal"
+              if resolution and status != "Closed" else None}
+             for n, (status, resolution) in enumerate(clones)]
+    monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: found)
+    settings = {"jql": {"required_labels": ["strat-creator-3.7"], "quality_labels": ["tech-reviewed"],
+                        "excluded_statuses": ["Closed"], "target_versions": []}}
+    rfe = prepare_run.load_types().get("rfe-strategy")
+    reason = prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe)
+    assert reason.startswith("RHAISTRAT-") and "contradictory clone state" in reason
+    step, resume_reason = prepare_run.resume_point("RHAIRFE-1", {}, rfe)
+    assert step is None and "contradictory clone state" in resume_reason
+
+
+def test_reprocess_refuses_a_contradictory_clone(monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import strat_reprocess
+
+    monkeypatch.setattr(strat_reprocess, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(strat_reprocess, "get_issue", lambda *a, **k: {"fields": {
+        "labels": ["strat-creator-auto-created"], "status": {"name": "New"},
+        "issuelinks": [{"type": {"name": "Cloners"}, "inwardIssue": {"key": "RHAIRFE-1"}}]}})
+    monkeypatch.setattr(strat_reprocess, "find_strat_clones", lambda *a: [
+        {"key": "RHAISTRAT-5", "status": "New", "labels": [], "contradiction": "resolution set"}])
+    with pytest.raises(ValueError, match="resolution set"):
+        strat_reprocess.inspect_strategy("RHAISTRAT-5")
+
+
 def test_same_ticket_gates_read_the_initiative_itself(monkeypatch):
     sys.path.insert(0, str(SHARED))
     import prepare_run

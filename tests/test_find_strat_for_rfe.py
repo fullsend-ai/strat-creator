@@ -198,3 +198,34 @@ class TestFindStratClonesGateData:
         monkeypatch.setattr(sys, "argv", ["find_strat_for_rfe", "RHAIRFE-1"])
         assert find_strat_for_rfe.main() == 2
         assert capsys.readouterr().out == ""
+
+
+class TestFindStratClonesContradiction:
+    """A resolution that contradicts the status is reported, not hidden (clone_invalidated)."""
+
+    def _clones(self, monkeypatch, status, resolution="absent"):
+        fields = {"status": {"name": status}, "labels": []}
+        if resolution != "absent":
+            fields["resolution"] = resolution
+
+        def fake_get_issue(server, user, token, key, fields=None, _f=fields):
+            if key == "RHAIRFE-1":
+                return {"fields": {"issuelinks": [{
+                    "type": {"name": "Cloners"}, "inwardIssue": {"key": "RHAISTRAT-1"}}]}}
+            assert "resolution" in fields
+            return {"fields": _f}
+        monkeypatch.setattr(find_strat_for_rfe, "get_issue", fake_get_issue)
+        return find_strat_for_rfe.find_strat_clones("s", "u", "t", "RHAIRFE-1")
+
+    @pytest.mark.parametrize("status,resolution", [
+        ("New", None), ("Closed", {"name": "Obsolete"}), ("Resolved", {"name": "Done"}), ("Closed", None)])
+    def test_consistent_clone_has_no_contradiction(self, monkeypatch, status, resolution):
+        assert self._clones(monkeypatch, status, resolution)[0]["contradiction"] is None
+
+    @pytest.mark.parametrize("status", ["New", "Release Pending"])
+    def test_resolution_on_a_non_terminal_status_is_contradictory(self, monkeypatch, status):
+        clone = self._clones(monkeypatch, status, {"name": "Done"})[0]
+        assert "RHAISTRAT-1" in clone["contradiction"] and "not terminal" in clone["contradiction"]
+
+    def test_missing_resolution_fails_closed(self, monkeypatch):
+        assert "lacks resolution" in self._clones(monkeypatch, "New")[0]["contradiction"]
