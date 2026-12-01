@@ -16,10 +16,13 @@ Output (text mode):
 Output (json mode):
     [{"key": "RHAISTRAT-1284", "status": "New", "labels": [...],
       "gate_label": "strat-creator-rubric-pass",
-      "gate_labels_present": ["strat-creator-rubric-pass"]}]
+      "gate_labels_present": ["strat-creator-rubric-pass"],
+      "pipeline_made": true}]
 
     gate_label/gate_labels_present come from strat_label_gate.py's exact
     match; gate_label is null when no pipeline gate label is present.
+    pipeline_made is true when the pipeline created the clone (the
+    strat-creator-auto-created label or a strat-creator-clone-* marker).
 
 Exit codes:
     0 — found one or more STRAT clones
@@ -35,7 +38,7 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 
 import type_registry
-from jira_utils import foreign_issue_types, get_issue, require_env
+from jira_utils import foreign_issue_types, get_issue, pipeline_made, require_env
 from strat_label_gate import pipeline_label_gate
 
 # The default work type's relation: the link type and the derived (RHAISTRAT-) key prefix.
@@ -83,7 +86,8 @@ def find_strat_clones(server, user, token, rfe_key):
             raise ValueError(f"{key}: {error}") from error
         results.append({"key": key, "status": status, "labels": labels,
                         "gate_label": gate["gate_label"],
-                        "gate_labels_present": gate["gate_labels_present"]})
+                        "gate_labels_present": gate["gate_labels_present"],
+                        "pipeline_made": pipeline_made(labels)})
 
     return results
 

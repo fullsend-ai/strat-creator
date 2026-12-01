@@ -55,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from find_strat_for_rfe import find_strat_clones  # noqa: E402
-from jira_utils import CLONE_TERMINAL_STATUSES, get_issue, require_env  # noqa: E402
+from jira_utils import CLONE_TERMINAL_STATUSES, get_issue, pipeline_made, require_env  # noqa: E402
 from lock_issues import BLOCKING_LABELS, PROCESSING_LABEL  # noqa: E402
 from strat_freshness import initialize, reusable  # noqa: E402
 from strat_history import ACTIVE_STATUSES  # noqa: E402
@@ -232,6 +232,13 @@ def expected_create_skip(rfe, settings, desc):
                 for label in (*GATE_LABELS, PROCESSING_LABEL):
                     if label in clone["labels"]:
                         return f"{clone['key']} already processed (label: {label})"
+    # Only a pipeline-made closed clone is released for replacement, as in batch discovery: a
+    # legacy or manually created closed STRAT keeps blocking, unless exactly one open clone
+    # already exists (the replacement).
+    if len(open_clones) != 1:
+        for clone in all_clones:
+            if clone["status"] in CLONE_TERMINAL_STATUSES and not pipeline_made(clone["labels"]):
+                return f"{clone['key']} closed without pipeline provenance"
     if clones and not open_clones:
         return "existing STRAT(s) in active/completed state"
     if len(open_clones) > 1:

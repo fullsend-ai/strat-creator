@@ -1207,10 +1207,19 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
     assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) is None
 
 
+PIPELINE_MADE = ["strat-creator-auto-created"]
+
+
 @pytest.mark.parametrize("clones,expected", [
-    # #136: a closed clone is invalidated, so Path B builds a replacement; no skip.
-    ([("Closed", [])], None),
-    ([("Resolved", []), ("Closed", [])], None),
+    # #136: a pipeline-made closed clone is invalidated, so Path B builds a replacement; no skip.
+    ([("Closed", PIPELINE_MADE)], None),
+    ([("Closed", ["strat-creator-clone-0123abcd"])], None),
+    ([("Resolved", PIPELINE_MADE), ("Closed", PIPELINE_MADE)], None),
+    # A legacy or manually created closed clone (no provenance) keeps blocking, as in batching.
+    ([("Closed", [])], "RHAISTRAT-0 closed without pipeline provenance"),
+    ([("Closed", PIPELINE_MADE), ("Resolved", [])], "RHAISTRAT-1 closed without pipeline provenance"),
+    ([("Closed", ["unrelated"]), ("New", []), ("New", [])], "RHAISTRAT-0 closed without pipeline provenance"),
+    # ...unless exactly one open clone already exists: that is the replacement.
     ([("Closed", []), ("New", [])], None),
     # A closed clone whose gate was never cleared keeps blocking replacement, as in batching.
     ([("Resolved", ["strat-creator-rubric-pass"]), ("Closed", [])],
@@ -1233,9 +1242,9 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
     ([("Closed", ["strat-creator-rubric-pass"]), ("New", ["strat-creator-needs-attention"])],
      "RHAISTRAT-1 already processed (label: strat-creator-needs-attention)"),
     # Live work beside a closed clone still skips.
-    ([("Closed", []), ("In Progress", [])], "existing STRAT(s) in active/completed state"),
+    ([("Closed", PIPELINE_MADE), ("In Progress", [])], "existing STRAT(s) in active/completed state"),
     ([("Review", [])], "existing STRAT(s) in active/completed state"),
-    ([("Closed", []), ("New", []), ("New", [])], "multiple open STRATs"),
+    ([("Closed", PIPELINE_MADE), ("New", []), ("New", [])], "multiple open STRATs"),
 ])
 def test_expected_skip_treats_a_closed_clone_as_invalidated(monkeypatch, clones, expected):
     sys.path.insert(0, str(SHARED))

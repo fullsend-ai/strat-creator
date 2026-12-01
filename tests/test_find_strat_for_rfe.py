@@ -61,6 +61,19 @@ class TestFindStratForRfe:
         assert isinstance(match["labels"], list)
         assert match["gate_label"] == "strat-creator-rubric-pass"
         assert match["gate_labels_present"] == ["strat-creator-rubric-pass"]
+        assert match["pipeline_made"] is False
+
+    @pytest.mark.parametrize("label", ["strat-creator-auto-created", "strat-creator-clone-0123abcd"])
+    def test_json_mode_reports_pipeline_provenance(self, jira, label):
+        jira.create("RHAIRFE-3020", "Provenance RFE", "Description.")
+        jira.create("RHAISTRAT-3020", "Provenance strategy", "Description.", labels=[label])
+        _create_cloners_link(jira, "RHAISTRAT-3020", "RHAIRFE-3020")
+
+        result = _run(jira, ["RHAIRFE-3020", "--json"])
+        assert result.returncode == 0, f"stderr: {result.stderr}"
+
+        match = next(item for item in json.loads(result.stdout) if item["key"] == "RHAISTRAT-3020")
+        assert match["pipeline_made"] is True
 
     def test_json_mode_ignores_rfe_creator_lookalike_labels(self, jira):
         jira.create("RHAIRFE-3010", "Inherited labels RFE", "Description.")

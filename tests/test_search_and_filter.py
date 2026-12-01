@@ -633,3 +633,20 @@ class TestFindProcessedRfeIds:
                                 status=status, resolution="Obsolete")
         assert "RHAIRFE-1784" in self._processed(jira)
         assert "RHAISTRAT-2785" in capsys.readouterr().err
+
+    def test_contradictory_excluded_status_clone_beside_open_replacement_stays_excluded(self, jira, capsys):
+        """Release Pending + Done is contradictory: its RFE stays excluded even when exactly
+        one unlabeled open clone would otherwise be the ADR-0002 replacement."""
+        self._setup_linked_pair(jira, "RHAIRFE-1786", "RHAISTRAT-2786",
+                                status="Release Pending", resolution="Done", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1786", "RHAISTRAT-2787", status="New")
+        assert "RHAIRFE-1786" in self._processed(jira)
+        assert "RHAISTRAT-2786" in capsys.readouterr().err
+
+    def test_lone_contradictory_open_clone_quarantines_its_rfe(self, jira, capsys):
+        """An RFE whose only clone is open with a resolution is not yet in processed; it is
+        still held for reconciliation instead of staying batchable."""
+        self._setup_linked_pair(jira, "RHAIRFE-1788", "RHAISTRAT-2788",
+                                status="New", resolution="Obsolete")
+        assert "RHAIRFE-1788" in self._processed(jira)
+        assert "RHAISTRAT-2788" in capsys.readouterr().err

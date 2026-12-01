@@ -332,10 +332,16 @@ PROVENANCE_LABEL = "strat-creator-auto-created"
 CLONE_MARKER_PREFIX = "strat-creator-clone-"
 
 
-def _pipeline_made(issue):
-    """True when the pipeline created this clone (provenance label or clone marker label)."""
+def pipeline_made(labels):
+    """True when ``labels`` show the pipeline created the clone (provenance label or clone marker
+    label). The one provenance rule batch discovery, the host's expected create skip and
+    strategy-create Path A all apply."""
     return any(label == PROVENANCE_LABEL or label.startswith(CLONE_MARKER_PREFIX)
-               for label in _label_names(issue.get("fields", {})))
+               for label in _label_names({"labels": labels}))
+
+
+def _pipeline_made(issue):
+    return pipeline_made(issue.get("fields", {}).get("labels"))
 
 
 def _split_invalidated_clones(issues, desc=None, inputs=None):
@@ -394,9 +400,8 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     linked. Unresolved active clones (In Progress, Review, Release Pending)
     still exclude. A contradictory clone (resolution on a non-terminal
     status, e.g. a shipped Release Pending + Done STRAT) never halts discovery: its
-    RFE stays excluded and a warning naming the clone goes to stderr. Open clones are
-    checked only for RFEs already in the processed set, so a lone contradictory open
-    clone is not seen.
+    RFE stays excluded, even beside an open replacement, and a warning naming the clone
+    goes to stderr. Excluded-status and open clones are both checked.
 
     The release applies only when every invalidated clone that excludes the RFE was
     created by the pipeline (the ``strat-creator-auto-created`` label or a
@@ -445,8 +450,8 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
         # A contradictory clone (e.g. Release Pending + Done, which shipped strategies really are)
         # stops only its RFE: it is kept as live work, so the RFE stays excluded as before.
         _warn_contradictory(contradictory)
-        live_rfes = _extract_rfe_keys_from_issues(live, d) | {
-            key for _, linked, _ in contradictory for key in linked}
+        quarantined_rfes |= {key for _, linked, _ in contradictory for key in linked}
+        live_rfes = _extract_rfe_keys_from_issues(live, d) | quarantined_rfes
         invalidated_rfes = _extract_rfe_keys_from_issues(invalidated, d)
         # human-sign-off is not a skip label, but it still gates a closed clone (Path A).
         signed_off_rfes = _extract_rfe_keys_from_issues(
@@ -457,17 +462,19 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
             [issue for issue in invalidated if not _pipeline_made(issue)], d)
         processed |= live_rfes | invalidated_rfes
 
-    if processed and excluded_strat_statuses:
+    if excluded_strat_statuses:
         sc = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         open_jql = (f"project = {strat_project} "
                     f"AND status NOT IN ({sc})")
         open_issues = search_issues(server, user, token, open_jql,
                                     fields=["issuelinks", "labels", "issuetype", "status", "resolution"])
         # A closed clone is never the open replacement; a resolved open one is contradictory.
-        open_issues, _, contradictory = _split_invalidated_clones(open_issues, d, inputs=processed)
+        # Every open clone is classified, not only those of RFEs already in processed, so a lone
+        # contradictory open clone is quarantined too.
+        open_issues, _, contradictory = _split_invalidated_clones(open_issues, d)
         # A contradictory open clone is not counted, and its RFE stays excluded.
         _warn_contradictory(contradictory)
-        quarantined_rfes = {key for _, linked, _ in contradictory for key in linked}
+        quarantined_rfes |= {key for _, linked, _ in contradictory for key in linked}
         open_counts = _count_rfe_clones_from_issues(open_issues, d)
 
         unlabeled_rfes = set()
@@ -497,9 +504,9 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
         for rfe_key in released:
             if not open_counts.get(rfe_key):
                 processed.discard(rfe_key)
-        processed |= quarantined_rfes
 
-    return processed
+    # After every replacement override: a contradictory clone from either search keeps its RFE excluded.
+    return processed | quarantined_rfes
 
 
 def get_project_versions(server, user, token, project_key):
