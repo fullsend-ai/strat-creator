@@ -1219,6 +1219,19 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
      "RHAISTRAT-0 already processed (label: strat-creator-needs-attention)"),
     ([("Closed", []), ("Resolved", ["strat-creator-human-sign-off"])],
      "RHAISTRAT-1 already processed (label: strat-creator-human-sign-off)"),
+    # A stale lock label on a closed clone blocks replacement too, as skip_labels does in batching.
+    ([("Closed", ["strat-creator-processing"])],
+     "RHAISTRAT-0 already processed (label: strat-creator-processing)"),
+    # Exactly one open clone beside a gated closed one is the replacement batching already picked.
+    ([("Closed", ["strat-creator-rubric-pass"]), ("New", [])], None),
+    ([("Closed", ["strat-creator-needs-attention"]), ("New", [])], None),
+    ([("Closed", ["strat-creator-processing"]), ("New", [])], None),
+    ([("Resolved", ["strat-creator-human-sign-off"]), ("New", [])], None),
+    # ...but a gated closed clone still blocks beside two open ones, and the open gate still applies.
+    ([("Closed", ["strat-creator-rubric-pass"]), ("New", []), ("New", [])],
+     "RHAISTRAT-0 already processed (label: strat-creator-rubric-pass)"),
+    ([("Closed", ["strat-creator-rubric-pass"]), ("New", ["strat-creator-needs-attention"])],
+     "RHAISTRAT-1 already processed (label: strat-creator-needs-attention)"),
     # Live work beside a closed clone still skips.
     ([("Closed", []), ("In Progress", [])], "existing STRAT(s) in active/completed state"),
     ([("Review", [])], "existing STRAT(s) in active/completed state"),

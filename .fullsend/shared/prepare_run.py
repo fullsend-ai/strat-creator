@@ -56,7 +56,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from find_strat_for_rfe import find_strat_clones  # noqa: E402
 from jira_utils import CLONE_TERMINAL_STATUSES, get_issue, require_env  # noqa: E402
-from lock_issues import BLOCKING_LABELS  # noqa: E402
+from lock_issues import BLOCKING_LABELS, PROCESSING_LABEL  # noqa: E402
 from strat_freshness import initialize, reusable  # noqa: E402
 from strat_history import ACTIVE_STATUSES  # noqa: E402
 from type_registry import LEGACY_DEFAULT_TYPE  # noqa: E402
@@ -219,17 +219,19 @@ def expected_create_skip(rfe, settings, desc):
             return f"excluded label: {', '.join(sorted(excluded))}"
         return None  # nothing is cloned; the processed labels are resume_point's gates
     all_clones = find_strat_clones(server, user, token, rfe)
-    # A closed clone that still carries a gate label was never cleared by a human: it keeps
-    # blocking replacement, as it does in batch discovery (labeled_rfes).
-    for clone in all_clones:
-        if clone["status"] in CLONE_TERMINAL_STATUSES:
-            for label in GATE_LABELS:
-                if label in clone["labels"]:
-                    return f"{clone['key']} already processed (label: {label})"
     # A clone a person closed is invalidated, not done work: with nothing else, Path B
     # builds a replacement (create_clone neither adopts nor relinks the closed one).
     clones = [c for c in all_clones if c["status"] not in CLONE_TERMINAL_STATUSES]
     open_clones = [c for c in clones if c["status"] not in ACTIVE_STATUSES]
+    # A closed clone that still carries a gate or lock label was never cleared: it keeps
+    # blocking replacement, as it does in batch discovery (skip_labels), unless exactly one
+    # open clone already exists, which batching also treats as the replacement.
+    if len(open_clones) != 1:
+        for clone in all_clones:
+            if clone["status"] in CLONE_TERMINAL_STATUSES:
+                for label in (*GATE_LABELS, PROCESSING_LABEL):
+                    if label in clone["labels"]:
+                        return f"{clone['key']} already processed (label: {label})"
     if clones and not open_clones:
         return "existing STRAT(s) in active/completed state"
     if len(open_clones) > 1:

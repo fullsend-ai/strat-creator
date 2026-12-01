@@ -401,6 +401,20 @@ class TestFindProcessedRfeIds:
         )
         assert "RHAIRFE-1200" in processed
 
+    def test_no_override_all_closed_with_processing_label(self, jira):
+        """A closed clone left with the lock label, no open clone --
+        stay excluded (expected_create_skip blocks replacement the same way)."""
+        self._setup_linked_pair(jira, "RHAIRFE-1250", "RHAISTRAT-2250",
+                                labels=["strat-creator-processing"],
+                                status="Closed")
+
+        processed = find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+        assert "RHAIRFE-1250" in processed
+
     def test_no_override_open_clone_has_skip_label(self, jira):
         """Old clone closed, new clone has a skip label -- already
         processed, stay excluded."""
