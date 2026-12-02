@@ -118,7 +118,9 @@ deadlocks the RFE. A clone is **invalidated** when `clone_invalidated()` in
 `scripts/jira_utils.py` says so: its status is `Closed` or `Resolved`
 (`CLONE_TERMINAL_STATUSES`), or it has a resolution. An invalidated clone is a
 human rejection, not completed work. `create_clone()` never adopts or relinks
-it, so the next create builds a replacement.
+it, so a fresh create can build a replacement. A retained same-run clone effect
+(pending or verified) still stops for reconciliation instead of authorizing
+another creation.
 
 A clone is **contradictory** when it has a resolution on a non-terminal status
 (for example `Release Pending` + `Done`), or when the resolution or status
@@ -154,8 +156,11 @@ closed clone with a gate label (`rubric-pass`, `needs-attention`,
 `human-sign-off`) or `strat-creator-processing`, or one without pipeline
 provenance, blocks replacement unless exactly one open STRAT remains. That
 open STRAT is the existing replacement and is imported. If every clone was set
-aside and none blocks, Path B creates the replacement. A contradictory clone
-skips the RFE.
+aside and none blocks, the RFE is eligible for a replacement on a fresh create
+(Path B). A retained pending or verified clone effect from the same run does
+not authorize another creation: `perform()` in `scripts/strat_side_effects.py`
+raises `UncertainWrite`, and if the verified clone was since closed,
+`create_clone()` stops for reconciliation. A contradictory clone skips the RFE.
 
 ### Superseded parts of the original rules
 
