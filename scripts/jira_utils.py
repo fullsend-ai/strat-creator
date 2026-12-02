@@ -377,6 +377,43 @@ def _warn_contradictory(contradictory):
               "reconciled", file=sys.stderr)
 
 
+_CLONE_FIELDS = ["issuelinks", "issuetype", "status", "resolution", "labels"]
+
+
+def _refresh_clone_candidates(server, user, token, excluded, open_issues, labeled,
+                              excluded_statuses, skip_labels, desc=None):
+    """Live-read the searched clones that link an RFE the search index would exclude.
+
+    Returns ``(excluded, open_issues, labeled)`` with each such clone's searched copy replaced by
+    its live one, filed by its live status (``excluded_statuses`` or not) and live skip labels.
+    A clone the live GET does not find (404: deleted, still in a stale index) is dropped. The
+    other clones cannot change an exclusion, so they keep their search copy; this bounds the GETs.
+    """
+    rfes = _extract_rfe_keys_from_issues([*labeled, *excluded], desc)
+    live, gone = {}, set()
+    for issue in [*excluded, *open_issues, *labeled]:
+        key = issue["key"]
+        if key in live or key in gone or not _extract_rfe_keys_from_issues([issue], desc) & rfes:
+            continue
+        try:
+            live[key] = {"key": key, "fields": get_issue(server, user, token, key, fields=_CLONE_FIELDS)["fields"]}
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            gone.add(key)
+
+    def searched(batch):
+        return [issue for issue in batch if issue["key"] not in live and issue["key"] not in gone]
+
+    def status(issue):
+        return (issue["fields"].get("status") or {}).get("name")
+    statuses, skip = set(excluded_statuses), set(skip_labels or [])
+    # A live copy without a status files as open, where clone_invalidated quarantines it.
+    return (searched(excluded) + [issue for issue in live.values() if status(issue) in statuses],
+            searched(open_issues) + [issue for issue in live.values() if status(issue) not in statuses],
+            searched(labeled) + [issue for issue in live.values() if _label_names(issue["fields"]) & skip])
+
+
 def find_processed_rfe_ids(server, user, token, skip_labels,
                            excluded_strat_statuses=None,
                            strat_project=None, desc=None):
@@ -408,6 +445,12 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     ``strat-creator-clone-*`` marker label); legacy or manually created closed STRATs
     keep excluding their RFE.
 
+    Live state: with excluded statuses, the searches only nominate candidates, as in create_clone.
+    Every clone that links an RFE the search index would exclude is read with a live GET. Its live
+    status, resolution, labels and links drive the decision, so a recently closed clone still
+    indexed as active does not keep its RFE excluded. A key the GET reports as 404 (still in a
+    stale index) is ignored.
+
     ``desc`` is the work type (default rfe-strategy): ``strat_project`` defaults to its
     identity.jira.project and its inputs[0].relation is the link walked. A ``self`` relation (the
     strategy lives on the input ticket) has no link to walk: processed is every input-project issue
@@ -433,19 +476,31 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     labeled_rfes, live_rfes, invalidated_rfes, signed_off_rfes = set(), set(), set(), set()
     unprovenanced_rfes, quarantined_rfes = set(), set()
 
+    labeled_issues = []
     if skip_labels:
         label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
         jql = f"project = {strat_project} AND ({label_clause})"
-        issues = search_issues(server, user, token, jql,
-                               fields=["issuelinks", "issuetype"])
-        labeled_rfes = _extract_rfe_keys_from_issues(issues, d)
-        processed |= labeled_rfes
+        labeled_issues = search_issues(server, user, token, jql,
+                                       fields=["issuelinks", "issuetype"])
 
     if excluded_strat_statuses:
         status_clause = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         jql = f"project = {strat_project} AND status IN ({status_clause})"
-        issues = search_issues(server, user, token, jql,
-                               fields=["issuelinks", "issuetype", "status", "resolution", "labels"])
+        issues = search_issues(server, user, token, jql, fields=_CLONE_FIELDS)
+        open_jql = (f"project = {strat_project} "
+                    f"AND status NOT IN ({status_clause})")
+        open_issues = search_issues(server, user, token, open_jql, fields=_CLONE_FIELDS)
+        # The search index can lag a write (a clone a person just closed still reads active), so,
+        # as in create_clone, the searches only nominate candidates: each clone linked to an RFE
+        # the index would exclude is read live before the exclusion/release decision.
+        issues, open_issues, labeled_issues = _refresh_clone_candidates(
+            server, user, token, issues, open_issues, labeled_issues,
+            excluded_strat_statuses, skip_labels, d)
+
+    labeled_rfes = _extract_rfe_keys_from_issues(labeled_issues, d)
+    processed |= labeled_rfes
+
+    if excluded_strat_statuses:
         live, invalidated, contradictory = _split_invalidated_clones(issues, d)
         # A contradictory clone (e.g. Release Pending + Done, which shipped strategies really are)
         # stops only its RFE: it is kept as live work, so the RFE stays excluded as before.
@@ -463,11 +518,6 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
         processed |= live_rfes | invalidated_rfes
 
     if excluded_strat_statuses:
-        sc = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
-        open_jql = (f"project = {strat_project} "
-                    f"AND status NOT IN ({sc})")
-        open_issues = search_issues(server, user, token, open_jql,
-                                    fields=["issuelinks", "labels", "issuetype", "status", "resolution"])
         # A closed clone is never the open replacement; a resolved open one is contradictory.
         # Every open clone is classified, not only those of RFEs already in processed, so a lone
         # contradictory open clone is quarantined too.

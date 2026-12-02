@@ -650,3 +650,66 @@ class TestFindProcessedRfeIds:
                                 status="New", resolution="Obsolete")
         assert "RHAIRFE-1788" in self._processed(jira)
         assert "RHAISTRAT-2788" in capsys.readouterr().err
+
+    # --- #141: the search index only nominates clones; their live state decides ---
+
+    def _stale_search(self, monkeypatch, stale=None, phantoms=()):
+        """The status searches still return ``stale`` (key -> fields) for clones a person has since
+        changed, filed by that indexed status, plus ``phantoms`` the GET no longer finds."""
+        import jira_utils
+        real_search = jira_utils.search_issues
+
+        def search(server, user, token, jql, fields=None, **kwargs):
+            if "status" not in jql:
+                return real_search(server, user, token, jql, fields=fields, **kwargs)
+            project = jql.split(" AND ")[0]
+            issues = [{**issue, "fields": {**issue["fields"], **(stale or {}).get(issue["key"], {})}}
+                      for issue in real_search(server, user, token, project, fields=fields, **kwargs)]
+            want_open = "NOT IN" in jql
+            return [issue for issue in [*issues, *phantoms]
+                    if (issue["fields"]["status"]["name"] not in self.EXCLUDED_STATUSES) == want_open]
+        monkeypatch.setattr(jira_utils, "search_issues", search)
+
+    ACTIVE = {"status": {"name": "In Progress"}, "resolution": None, "labels": []}
+
+    @pytest.mark.parametrize("labels,excluded", [
+        (PIPELINE, False),
+        ([*PIPELINE, "strat-creator-human-sign-off"], True),
+        ([], True)])
+    def test_stale_active_index_entry_reads_the_live_closed_clone(self, jira, monkeypatch, labels, excluded):
+        """The index still says In Progress (and no labels) for a clone a person closed: the live
+        GET decides, so a pipeline-made clone releases its RFE; a human-signed-off or unprovenanced one
+        still keeps it excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1800", "RHAISTRAT-2800",
+                                status="Closed", resolution="Obsolete", labels=labels)
+        self._stale_search(monkeypatch, {"RHAISTRAT-2800": self.ACTIVE})
+        assert ("RHAIRFE-1800" in self._processed(jira)) is excluded
+
+    def test_stale_open_index_entry_is_not_counted_as_open(self, jira, monkeypatch):
+        """Two clones the index files as open (a self-split) beside a closed one; a person has since
+        closed one of them: the single live open clone is the replacement."""
+        self._setup_linked_pair(jira, "RHAIRFE-1810", "RHAISTRAT-2810", status="Closed")
+        self._setup_linked_pair(jira, "RHAIRFE-1810", "RHAISTRAT-2811", status="New")
+        self._setup_linked_pair(jira, "RHAIRFE-1810", "RHAISTRAT-2812",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        assert "RHAIRFE-1810" not in self._processed(jira)
+        self._stale_search(monkeypatch, {"RHAISTRAT-2812": {**self.ACTIVE, "status": {"name": "New"}}})
+        assert "RHAIRFE-1810" not in self._processed(jira)
+
+    def test_live_resolution_on_active_clone_quarantines_its_rfe(self, jira, monkeypatch, capsys):
+        """The index has no resolution yet; the live GET shows one on a non-terminal status."""
+        self._setup_linked_pair(jira, "RHAIRFE-1820", "RHAISTRAT-2820",
+                                status="In Progress", resolution="Obsolete", labels=self.PIPELINE)
+        self._stale_search(monkeypatch, {"RHAISTRAT-2820": self.ACTIVE})
+        assert "RHAIRFE-1820" in self._processed(jira)
+        assert "RHAISTRAT-2820" in capsys.readouterr().err
+
+    def test_stale_index_key_the_live_get_does_not_find_is_ignored(self, jira, monkeypatch):
+        """A deleted active clone still in the index does not keep its RFE excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1830", "RHAISTRAT-2830",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        phantom = {"key": "RHAISTRAT-9830", "fields": {
+            **self.ACTIVE, "issuetype": {"name": "Feature"},
+            "issuelinks": [{"type": {"name": "Cloners"}, "outwardIssue": {"key": "RHAIRFE-1830"}}]}}
+        self._stale_search(monkeypatch, phantoms=[phantom])
+        assert "RHAIRFE-1830" not in self._processed(jira)
