@@ -1207,6 +1207,15 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
     assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) is None
 
 
+def test_create_clone_blocks_on_the_expected_skip_labels():
+    """#142: create_clone() enforces the closed-clone labels the expected create skip records."""
+    sys.path.insert(0, str(SHARED))
+    import jira_utils
+    import prepare_run
+
+    assert set(jira_utils.CLONE_BLOCKING_LABELS) == {*prepare_run.GATE_LABELS, prepare_run.PROCESSING_LABEL}
+
+
 PIPELINE_MADE = ["strat-creator-auto-created"]
 
 
