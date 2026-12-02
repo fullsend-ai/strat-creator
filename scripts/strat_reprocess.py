@@ -29,8 +29,11 @@ def inspect_strategy(key):
     if len(rfes) != 1:
         raise ValueError("reprocessing requires exactly one source RFE Cloners link")
     rfe = rfes.pop()
-    open_clones = {clone["key"] for clone in find_strat_clones(*credentials, rfe)
-                   if clone["status"] not in ACTIVE_STATUSES}
+    clones = find_strat_clones(*credentials, rfe)
+    for clone in clones:
+        if clone.get("contradiction"):
+            raise ValueError(f"reprocessing cannot proceed: {clone['contradiction']}")
+    open_clones = {clone["key"] for clone in clones if clone["status"] not in ACTIVE_STATUSES}
     if open_clones != {key}:
         raise ValueError("reprocessing requires the selected STRAT to be the unique open clone")
     return rfe

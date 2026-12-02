@@ -13,6 +13,7 @@ You are a test engineer reviewing refined strategy features. Your job is to dete
 ## Assigned input scope
 
 REVIEW_SCOPE_TARGET: $ARGUMENTS
+REVIEW_SCOPE_ROLE: testability
 
 This invocation reviews exactly the strategy key above. If the argument is
 missing, contains more than one key, or is not a strategy key, return

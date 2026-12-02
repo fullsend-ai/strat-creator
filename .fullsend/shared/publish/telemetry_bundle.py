@@ -26,7 +26,11 @@ usage.json:
                 user_prompts (Claude Code OTEL only). null = the source does not
                 record it; totals itself is null when no source had usage data.
     by_model    cost and token fields per model
-    started_at, finished_at   first/last Claude Code event (claude-otel only)
+    started_at, finished_at   first/last Claude Code event (claude-otel); for
+                other runs, the agent work window in Fullsend's run-telemetry.jsonl:
+                first child-span start to last child-span end, the root "run" span
+                excluded (see span_times). UTC, ISO 8601, milliseconds; null when
+                unknown
     raw         per raw file: compressed bytes, uncompressed bytes and sha256 of
                 the stored (cleaned) content, and how many attributes were removed
 
@@ -67,6 +71,7 @@ Python 3.9+, standard library only.
 
 import argparse
 import base64
+import datetime
 import gzip
 import hashlib
 import json
@@ -292,7 +297,7 @@ def summarize_claude_otel(path):
         for line in handle:
             try:
                 record = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 bad += 1
                 continue
             payload = record.get("payload") if isinstance(record, dict) else None
@@ -349,6 +354,54 @@ def summarize_claude_otel(path):
         "started_at": stamps[0] if stamps else None,
         "finished_at": stamps[-1] if stamps else None,
     }
+
+
+def _iso_from_nanos(nanos):
+    """UTC ISO 8601 with milliseconds (the Claude Code event.timestamp format)."""
+    seconds, millis = divmod(int(nanos) // 1_000_000, 1000)
+    stamp = datetime.datetime.fromtimestamp(seconds, tz=datetime.timezone.utc)
+    return stamp.strftime("%Y-%m-%dT%H:%M:%S") + f".{millis:03d}Z"
+
+
+def _items(node, key):
+    """node[key] when node is an object and that value is a list, else []."""
+    value = node.get(key) if isinstance(node, dict) else None
+    return value if isinstance(value, list) else []
+
+
+def span_times(path):
+    """(first start, last end) of the agent work in a Fullsend run-telemetry.jsonl.
+
+    The root span ("run", no parentSpanId) is left out. Fullsend v0.55.0 has been
+    seen to write it only after the post-script, so a post-script does not see it
+    but a caller that runs after Fullsend exits does. In the runs checked, no child
+    span followed the agent's last step. Without the root span, every station
+    reports the same window: sandbox creation to the end of the agent's last step.
+    This is observed exporter behavior, not a Fullsend contract. Lines are OTLP
+    trace exports, bare or in the collector's {ts, path, payload} wrapper.
+    Returns (None, None) when no child span has valid times."""
+    first = last = None  # only the bounds are kept, however many spans there are
+    low, high = 946684800 * 10**9, 4102444800 * 10**9  # 2000-01-01 .. 2100-01-01
+    with open(path, "rb") as handle:
+        for line in handle:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            payload = record.get("payload", record) if isinstance(record, dict) else None
+            for resource in _items(payload, "resourceSpans"):
+                for scope in _items(resource, "scopeSpans"):
+                    for span in _items(scope, "spans"):
+                        if not isinstance(span, dict) or not span.get("parentSpanId"):
+                            continue
+                        start, end = span.get("startTimeUnixNano"), span.get("endTimeUnixNano")
+                        if _is_int(start) and low <= int(start) < high:
+                            first = int(start) if first is None else min(first, int(start))
+                        if _is_int(end) and low <= int(end) < high:
+                            last = int(end) if last is None else max(last, int(end))
+    if first is None or last is None or first > last:
+        return None, None
+    return _iso_from_nanos(first), _iso_from_nanos(last)
 
 
 def summarize_fullsend_metrics(path):
@@ -515,7 +568,7 @@ def _secret_values(env=None):
                 with open(value, encoding="utf-8") as handle:
                     contents = handle.read()
                 data = json.loads(contents)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 continue
             values.add(contents)
             private_key = data.get("private_key", "") if isinstance(data, dict) else ""
@@ -552,7 +605,7 @@ def _store(src, dest, mode, secrets=()):
             for line in source:
                 try:
                     record = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     dropped += 1
                     continue
                 if not isinstance(record, dict):
@@ -591,12 +644,14 @@ def _build(out, pipeline, run_id, sources):
     raw_dir = os.path.join(out, "raw")
     os.makedirs(raw_dir)
     secrets = _secret_values()
-    raw, summary, source = {}, None, None
+    raw, summary, source, span_log = {}, None, None, None
     for kind, src, name, mode in sources:
+        if name == FULLSEND_TELEMETRY:
+            span_log = src
         target = os.path.join(raw_dir, name)
         try:
             raw["raw/" + name] = _store(src, target, mode, secrets)
-        except (OSError, ValueError, AttributeError, TypeError) as error:
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError) as error:
             # Only the raw copy is lost: totals are still read from the input.
             warn(f"cannot store {src}: {error}")
             if os.path.exists(target):
@@ -606,12 +661,18 @@ def _build(out, pipeline, run_id, sources):
         try:
             summary = (summarize_claude_otel(src) if kind == "claude-otel"
                        else summarize_fullsend_metrics(src))
-        except (OSError, ValueError, AttributeError, TypeError) as error:
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError) as error:
             warn(f"cannot summarize {src}: {error}")
         if summary is not None:
             source = kind
 
     summary = summary or {"totals": None, "by_model": {}, "started_at": None, "finished_at": None}
+    # Dates for a run without Claude Code events; never mixed into a claude-otel summary.
+    if source != "claude-otel" and span_log is not None:
+        try:
+            summary["started_at"], summary["finished_at"] = span_times(span_log)
+        except (OSError, ValueError, AttributeError, TypeError, RecursionError) as error:
+            warn(f"cannot read span times from {span_log}: {error}")
     usage = {
         "schema": SCHEMA,
         "pipeline": pipeline,

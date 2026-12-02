@@ -869,7 +869,104 @@ def test_post_script_hands_off_regular_files_and_builds_the_report(host, jira, v
         "fullsend-metrics.json.gz", "fullsend-telemetry.jsonl.gz"]
 
 
-def test_post_script_publishes_usage_only_when_telemetry_fails_the_secret_scan(host, jira, validated_run):
+def test_post_script_finds_the_run_dir_the_way_fullsend_runs_it(host, jira, validated_run):
+    # Fullsend v0.55.0 starts a post-script in the run directory with
+    # FULLSEND_VALIDATED_ITERATION_DIR=<run>/iteration-N/output and no FULLSEND_RUN_DIR.
+    jira.create("RHAIRFE-7206", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7206").returncode == 0
+    repo, _, _ = validated_run
+    run = _fullsend_run_dir(host)
+    spans = [{"name": "sandbox_create", "parentSpanId": "d6fc", "startTimeUnixNano": "1795648586248000000",
+              "endTimeUnixNano": "1795648600000000000"},
+             {"name": "agent", "parentSpanId": "d6fc", "startTimeUnixNano": "1795648600000000000",
+              "endTimeUnixNano": "1795650434089000000"}]
+    (run / "run-telemetry.jsonl").write_text(
+        json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}) + "\n")
+    # the sweep validated a later iteration; Fullsend joins paths, a caller may add "/"
+    iteration = run / "iteration-2" / "output"
+    iteration.mkdir(parents=True)
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    publish = host["tmp"] / "publish"
+    elsewhere = host["tmp"] / "elsewhere"  # proves the derived path is used, not only the cwd
+    elsewhere.mkdir()
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration) + "/",
+           "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "", "ORG_PULSE_URL": "",
+           "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": str(publish)}
+    env.pop("FULLSEND_RUN_DIR", None)
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, cwd=elsewhere,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    usage = json.loads((publish / "results" / "telemetry" / "usage.json").read_text())
+    assert (usage["source"], usage["totals"]["cost_usd"]) == ("fullsend-metrics", 7.72)
+    assert (usage["started_at"], usage["finished_at"]) == ("2026-11-25T23:16:26.248Z", "2026-11-25T23:47:14.089Z")
+    assert sorted(p.name for p in (publish / "results" / "telemetry" / "raw").iterdir()) == [
+        "fullsend-metrics.json.gz", "fullsend-telemetry.jsonl.gz"]
+
+
+def test_post_script_prefers_an_explicit_run_dir_over_the_derived_one(host, jira, validated_run):
+    jira.create("RHAIRFE-7207", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7207").returncode == 0
+    repo, _, _ = validated_run
+    derived = host["tmp"] / "derived-run"
+    iteration = derived / "iteration-1" / "output"
+    iteration.mkdir(parents=True)
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    (derived / "metrics.json").write_text(json.dumps({**FULLSEND_METRICS, "total_cost_usd": 1.25}))
+    run = _fullsend_run_dir(host)  # cost 7.72
+    publish = host["tmp"] / "publish-explicit"
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration),
+           "FULLSEND_RUN_DIR": str(run), "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "",
+           "ORG_PULSE_URL": "", "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": str(publish)}
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, cwd=derived,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    usage = json.loads((publish / "results" / "telemetry" / "usage.json").read_text())
+    assert usage["totals"]["cost_usd"] == 7.72
+
+
+@pytest.mark.parametrize("layout", ["iteration-x/bar/output", "iteration-1/output"],
+                         ids=["path-does-not-match", "derived-dir-has-no-telemetry"])
+def test_post_script_falls_back_to_its_starting_directory(host, jira, validated_run, layout):
+    jira.create("RHAIRFE-7208", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7208").returncode == 0
+    repo, _, _ = validated_run
+    # The validated output lives outside the run directory: it must not decide.
+    elsewhere = host["tmp"] / "elsewhere"
+    iteration = elsewhere / layout
+    iteration.mkdir(parents=True)
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    run = _fullsend_run_dir(host)
+    publish = host["tmp"] / "publish-cwd"
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration),
+           "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "", "ORG_PULSE_URL": "",
+           "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": str(publish)}
+    env.pop("FULLSEND_RUN_DIR", None)
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, cwd=run,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    usage = json.loads((publish / "results" / "telemetry" / "usage.json").read_text())
+    assert (usage["source"], usage["totals"]["cost_usd"]) == ("fullsend-metrics", 7.72)
+
+
+def test_post_script_names_the_run_dir_when_it_has_no_telemetry(host, jira, validated_run):
+    jira.create("RHAIRFE-7205", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7205").returncode == 0
+    repo, _, _ = validated_run
+    run = host["tmp"] / "empty-run"
+    iteration = run / "iteration-1" / "output"
+    iteration.mkdir(parents=True)
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration),
+           "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "", "ORG_PULSE_URL": "",
+           "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": str(host["tmp"] / "publish-empty")}
+    env.pop("FULLSEND_RUN_DIR", None)
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, cwd=run,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"no metrics.json in the Fullsend run directory {run}" in result.stderr
+
+
+def test_post_script_drops_only_the_telemetry_input_that_fails_the_secret_scan(host, jira, validated_run):
     jira.create("RHAIRFE-7202", "RFE", "Need.")
     assert _pre(host, "single", RFE_KEY="RHAIRFE-7202").returncode == 0
     repo, _, _ = validated_run
@@ -884,10 +981,14 @@ def test_post_script_publishes_usage_only_when_telemetry_fails_the_secret_scan(h
            "ORG_PULSE_URL": "", "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": ""}
     result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "failed the secret scan" in result.stderr
+    assert "run-telemetry.jsonl failed the secret scan" in result.stderr
+    assert "metrics.json failed" not in result.stderr
     telemetry = run / "publish" / "results" / "telemetry"
-    assert [p.name for p in telemetry.iterdir()] == ["usage.json"]
-    assert json.loads((telemetry / "usage.json").read_text())["source"] is None
+    usage = json.loads((telemetry / "usage.json").read_text())
+    # the cost still comes from metrics.json; the dropped span log takes the dates with it
+    assert (usage["source"], usage["totals"]["cost_usd"]) == ("fullsend-metrics", 7.72)
+    assert (usage["started_at"], usage["finished_at"]) == (None, None)
+    assert [p.name for p in (telemetry / "raw").iterdir()] == ["fullsend-metrics.json.gz"]
     assert secret not in (telemetry / "usage.json").read_text()
 
 
@@ -1164,6 +1265,102 @@ def test_expected_skip_release_scope_gate_follows_the_settings_file(monkeypatch)
                         "target_versions": ["3.7 GA RHOAI RELEASE"]}}
     fields["customfield_10855"] = [{"name": "3.6 EA1 RHOAI RELEASE"}]
     assert prepare_run.expected_create_skip("RHAISTRAT-1", override, initiative) is None
+
+
+PIPELINE_MADE = ["strat-creator-auto-created"]
+
+
+@pytest.mark.parametrize("clones,expected", [
+    # #136: a pipeline-made closed clone is invalidated, so Path B builds a replacement; no skip.
+    ([("Closed", PIPELINE_MADE)], None),
+    ([("Closed", ["strat-creator-clone-0123abcd"])], None),
+    ([("Resolved", PIPELINE_MADE), ("Closed", PIPELINE_MADE)], None),
+    # A legacy or manually created closed clone (no provenance) keeps blocking, as in batching.
+    ([("Closed", [])], "RHAISTRAT-0 closed without pipeline provenance"),
+    ([("Closed", PIPELINE_MADE), ("Resolved", [])], "RHAISTRAT-1 closed without pipeline provenance"),
+    ([("Closed", ["unrelated"]), ("New", []), ("New", [])], "RHAISTRAT-0 closed without pipeline provenance"),
+    # ...unless exactly one open clone already exists: that is the replacement.
+    ([("Closed", []), ("New", [])], None),
+    # A closed clone whose gate was never cleared keeps blocking replacement, as in batching.
+    ([("Resolved", ["strat-creator-rubric-pass"]), ("Closed", [])],
+     "RHAISTRAT-0 already processed (label: strat-creator-rubric-pass)"),
+    ([("Closed", ["strat-creator-needs-attention"])],
+     "RHAISTRAT-0 already processed (label: strat-creator-needs-attention)"),
+    ([("Closed", []), ("Resolved", ["strat-creator-human-sign-off"])],
+     "RHAISTRAT-1 already processed (label: strat-creator-human-sign-off)"),
+    # A stale lock label on a closed clone blocks replacement too, as skip_labels does in batching.
+    ([("Closed", ["strat-creator-processing"])],
+     "RHAISTRAT-0 already processed (label: strat-creator-processing)"),
+    # Exactly one open clone beside a gated closed one is the replacement batching already picked.
+    ([("Closed", ["strat-creator-rubric-pass"]), ("New", [])], None),
+    ([("Closed", ["strat-creator-needs-attention"]), ("New", [])], None),
+    ([("Closed", ["strat-creator-processing"]), ("New", [])], None),
+    ([("Resolved", ["strat-creator-human-sign-off"]), ("New", [])], None),
+    # ...but a gated closed clone still blocks beside two open ones, and the open gate still applies.
+    ([("Closed", ["strat-creator-rubric-pass"]), ("New", []), ("New", [])],
+     "RHAISTRAT-0 already processed (label: strat-creator-rubric-pass)"),
+    ([("Closed", ["strat-creator-rubric-pass"]), ("New", ["strat-creator-needs-attention"])],
+     "RHAISTRAT-1 already processed (label: strat-creator-needs-attention)"),
+    # Live work beside a closed clone still skips.
+    ([("Closed", PIPELINE_MADE), ("In Progress", [])], "existing STRAT(s) in active/completed state"),
+    ([("Review", [])], "existing STRAT(s) in active/completed state"),
+    ([("Closed", PIPELINE_MADE), ("New", []), ("New", [])], "multiple open STRATs"),
+])
+def test_expected_skip_treats_a_closed_clone_as_invalidated(monkeypatch, clones, expected):
+    sys.path.insert(0, str(SHARED))
+    import prepare_run
+
+    monkeypatch.setattr(prepare_run, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(prepare_run, "get_issue", lambda *a, **k: {"fields": {
+        "status": {"name": "New"}, "labels": ["strat-creator-3.7", "tech-reviewed"]}})
+    monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: [
+        {"key": f"RHAISTRAT-{n}", "status": status, "labels": labels} for n, (status, labels) in enumerate(clones)])
+    settings = {"jql": {"required_labels": ["strat-creator-3.7"], "quality_labels": ["tech-reviewed"],
+                        "excluded_statuses": ["Closed"], "target_versions": []}}
+    rfe = prepare_run.load_types().get("rfe-strategy")
+    assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) == expected
+
+
+@pytest.mark.parametrize("clones", [
+    # A Release Pending clone resolved Done beside one open replacement: batching excludes the RFE.
+    [("Release Pending", "Done"), ("New", None)],
+    # A lone open clone that carries a resolution.
+    [("New", "Done")],
+])
+def test_a_contradictory_clone_stops_the_explicit_and_resume_paths(monkeypatch, clones):
+    """#136: explicit single-RFE and resume runs quarantine what batch discovery quarantines."""
+    sys.path.insert(0, str(SHARED))
+    import prepare_run
+
+    monkeypatch.setattr(prepare_run, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(prepare_run, "get_issue", lambda *a, **k: {"fields": {
+        "status": {"name": "New"}, "labels": ["strat-creator-3.7", "tech-reviewed"]}})
+    found = [{"key": f"RHAISTRAT-{n}", "status": status, "labels": [],
+              "contradiction": f"clone candidate RHAISTRAT-{n}: resolution set but status {status!r} is not terminal"
+              if resolution and status != "Closed" else None}
+             for n, (status, resolution) in enumerate(clones)]
+    monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: found)
+    settings = {"jql": {"required_labels": ["strat-creator-3.7"], "quality_labels": ["tech-reviewed"],
+                        "excluded_statuses": ["Closed"], "target_versions": []}}
+    rfe = prepare_run.load_types().get("rfe-strategy")
+    reason = prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe)
+    assert reason.startswith("RHAISTRAT-") and "contradictory clone state" in reason
+    step, resume_reason = prepare_run.resume_point("RHAIRFE-1", {}, rfe)
+    assert step is None and "contradictory clone state" in resume_reason
+
+
+def test_reprocess_refuses_a_contradictory_clone(monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import strat_reprocess
+
+    monkeypatch.setattr(strat_reprocess, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(strat_reprocess, "get_issue", lambda *a, **k: {"fields": {
+        "labels": ["strat-creator-auto-created"], "status": {"name": "New"},
+        "issuelinks": [{"type": {"name": "Cloners"}, "inwardIssue": {"key": "RHAIRFE-1"}}]}})
+    monkeypatch.setattr(strat_reprocess, "find_strat_clones", lambda *a: [
+        {"key": "RHAISTRAT-5", "status": "New", "labels": [], "contradiction": "resolution set"}])
+    with pytest.raises(ValueError, match="resolution set"):
+        strat_reprocess.inspect_strategy("RHAISTRAT-5")
 
 
 def test_same_ticket_gates_read_the_initiative_itself(monkeypatch):

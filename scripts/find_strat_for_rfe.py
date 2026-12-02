@@ -16,10 +16,17 @@ Output (text mode):
 Output (json mode):
     [{"key": "RHAISTRAT-1284", "status": "New", "labels": [...],
       "gate_label": "strat-creator-rubric-pass",
-      "gate_labels_present": ["strat-creator-rubric-pass"]}]
+      "gate_labels_present": ["strat-creator-rubric-pass"],
+      "pipeline_made": true, "contradiction": null}]
 
     gate_label/gate_labels_present come from strat_label_gate.py's exact
     match; gate_label is null when no pipeline gate label is present.
+    pipeline_made is true when the pipeline created the clone (the
+    strat-creator-auto-created label or a strat-creator-clone-* marker).
+    contradiction is null, or the message of jira_utils.clone_invalidated()
+    when the clone's resolution contradicts its status (a resolution on a
+    non-terminal status, or the field missing); such a clone stops its RFE
+    for reconciliation, as batch discovery quarantines it.
 
 Exit codes:
     0 — found one or more STRAT clones
@@ -35,8 +42,9 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 
 import type_registry
-from jira_utils import foreign_issue_types, get_issue, require_env
+from jira_utils import clone_invalidated, foreign_issue_types, get_issue, pipeline_made, require_env
 from strat_label_gate import pipeline_label_gate
+from strat_side_effects import UncertainWrite
 
 # The default work type's relation: the link type and the derived (RHAISTRAT-) key prefix.
 # For now: one type; resolve per call from rfe_key (type_registry.resolve(ids=[rfe_key])) once a
@@ -68,7 +76,7 @@ def find_strat_clones(server, user, token, rfe_key):
     results = []
     for key in strat_keys:
         strat_data = get_issue(server, user, token, key,
-                               fields=["status", "labels", "issuetype"])
+                               fields=["status", "labels", "issuetype", "resolution"])
         fields = strat_data.get("fields")
         if not isinstance(fields, dict):
             raise ValueError(f"{key}: Jira response has no fields object")
@@ -81,9 +89,17 @@ def find_strat_clones(server, user, token, rfe_key):
             gate = pipeline_label_gate(labels)
         except ValueError as error:
             raise ValueError(f"{key}: {error}") from error
+        # The same consistency check batch discovery and create_clone apply; absent resolution fails closed.
+        try:
+            clone_invalidated(key, fields)
+            contradiction = None
+        except UncertainWrite as error:
+            contradiction = str(error)
         results.append({"key": key, "status": status, "labels": labels,
                         "gate_label": gate["gate_label"],
-                        "gate_labels_present": gate["gate_labels_present"]})
+                        "gate_labels_present": gate["gate_labels_present"],
+                        "pipeline_made": pipeline_made(labels),
+                        "contradiction": contradiction})
 
     return results
 

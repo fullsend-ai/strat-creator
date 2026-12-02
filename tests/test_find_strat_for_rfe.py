@@ -61,6 +61,19 @@ class TestFindStratForRfe:
         assert isinstance(match["labels"], list)
         assert match["gate_label"] == "strat-creator-rubric-pass"
         assert match["gate_labels_present"] == ["strat-creator-rubric-pass"]
+        assert match["pipeline_made"] is False
+
+    @pytest.mark.parametrize("label", ["strat-creator-auto-created", "strat-creator-clone-0123abcd"])
+    def test_json_mode_reports_pipeline_provenance(self, jira, label):
+        jira.create("RHAIRFE-3020", "Provenance RFE", "Description.")
+        jira.create("RHAISTRAT-3020", "Provenance strategy", "Description.", labels=[label])
+        _create_cloners_link(jira, "RHAISTRAT-3020", "RHAIRFE-3020")
+
+        result = _run(jira, ["RHAIRFE-3020", "--json"])
+        assert result.returncode == 0, f"stderr: {result.stderr}"
+
+        match = next(item for item in json.loads(result.stdout) if item["key"] == "RHAISTRAT-3020")
+        assert match["pipeline_made"] is True
 
     def test_json_mode_ignores_rfe_creator_lookalike_labels(self, jira):
         jira.create("RHAIRFE-3010", "Inherited labels RFE", "Description.")
@@ -185,3 +198,34 @@ class TestFindStratClonesGateData:
         monkeypatch.setattr(sys, "argv", ["find_strat_for_rfe", "RHAIRFE-1"])
         assert find_strat_for_rfe.main() == 2
         assert capsys.readouterr().out == ""
+
+
+class TestFindStratClonesContradiction:
+    """A resolution that contradicts the status is reported, not hidden (clone_invalidated)."""
+
+    def _clones(self, monkeypatch, status, resolution="absent"):
+        fields = {"status": {"name": status}, "labels": []}
+        if resolution != "absent":
+            fields["resolution"] = resolution
+
+        def fake_get_issue(server, user, token, key, fields=None, _f=fields):
+            if key == "RHAIRFE-1":
+                return {"fields": {"issuelinks": [{
+                    "type": {"name": "Cloners"}, "inwardIssue": {"key": "RHAISTRAT-1"}}]}}
+            assert "resolution" in fields
+            return {"fields": _f}
+        monkeypatch.setattr(find_strat_for_rfe, "get_issue", fake_get_issue)
+        return find_strat_for_rfe.find_strat_clones("s", "u", "t", "RHAIRFE-1")
+
+    @pytest.mark.parametrize("status,resolution", [
+        ("New", None), ("Closed", {"name": "Obsolete"}), ("Resolved", {"name": "Done"}), ("Closed", None)])
+    def test_consistent_clone_has_no_contradiction(self, monkeypatch, status, resolution):
+        assert self._clones(monkeypatch, status, resolution)[0]["contradiction"] is None
+
+    @pytest.mark.parametrize("status", ["New", "Release Pending"])
+    def test_resolution_on_a_non_terminal_status_is_contradictory(self, monkeypatch, status):
+        clone = self._clones(monkeypatch, status, {"name": "Done"})[0]
+        assert "RHAISTRAT-1" in clone["contradiction"] and "not terminal" in clone["contradiction"]
+
+    def test_missing_resolution_fails_closed(self, monkeypatch):
+        assert "lacks resolution" in self._clones(monkeypatch, "New")[0]["contradiction"]
