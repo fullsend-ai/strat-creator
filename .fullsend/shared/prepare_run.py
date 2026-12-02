@@ -233,8 +233,8 @@ def expected_create_skip(rfe, settings, desc):
     clones = [c for c in all_clones if c["status"] not in CLONE_TERMINAL_STATUSES]
     open_clones = [c for c in clones if c["status"] not in ACTIVE_STATUSES]
     # A closed clone that still carries a gate or lock label was never cleared: it keeps
-    # blocking replacement, as it does in batch discovery (skip_labels), unless exactly one
-    # open clone already exists, which batching also treats as the replacement.
+    # blocking replacement, as it does in batch discovery (skip_labels) and create_clone, unless
+    # exactly one open clone already exists, which batching also treats as the replacement.
     if len(open_clones) != 1:
         for clone in all_clones:
             if clone["status"] in CLONE_TERMINAL_STATUSES:

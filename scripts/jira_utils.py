@@ -641,6 +641,31 @@ def clone_invalidated(key, found):
     return resolved or terminal
 
 
+# Labels that keep a closed clone blocking a replacement: the gate labels and the pipeline lock
+# label, the restrictions the host's expected create skip (prepare_run.expected_create_skip) and
+# batch discovery (skip_labels, human sign-off) apply to a closed clone.
+CLONE_BLOCKING_LABELS = (HUMAN_SIGN_OFF_LABEL, "strat-creator-needs-attention", "strat-creator-rubric-pass",
+                         _TYPE.get("pipeline.lock.label"))
+
+
+def replacement_blocker(found):
+    """Why a closed clone candidate still blocks a replacement clone, or None.
+
+    A gate or lock label that was never cleared, or a closed STRAT the pipeline did not make
+    (legacy or manual), keeps blocking. A missing or malformed labels field fails closed.
+    """
+    labels = found.get("labels")
+    if not isinstance(labels, list):
+        return "Jira response lacks labels"
+    names = _label_names({"labels": labels})
+    for label in CLONE_BLOCKING_LABELS:
+        if label in names:
+            return f"label: {label}"
+    if not pipeline_made(labels):
+        return "closed without pipeline provenance"
+    return None
+
+
 def create_clone(server, user, token, source_key, **fields):
     """Create with an atomic searchable marker; recover even before linking.
 
@@ -658,6 +683,12 @@ def create_clone(server, user, token, source_key, **fields):
     invalidate. A resolution on a non-terminal status (e.g. a reopen that kept
     its resolution) is contradictory and stops for reconciliation, as does a
     response without the resolution or status field.
+
+    A replacement is only built when every invalidated candidate is released
+    (replacement_blocker): a closed clone that still carries a gate or lock
+    label, or that the pipeline did not make, stops before any write, as the
+    host's expected create skip and batch discovery do. A unique live
+    candidate (an existing replacement) is still adopted.
     """
     marker = "strat-creator-clone-" + digest({"server": server.rstrip("/"), "source": source_key,
                                            "project": fields["project"]})[:32]
@@ -681,7 +712,7 @@ def create_clone(server, user, token, source_key, **fields):
         for key in keys:
             try:
                 candidates[key] = get_issue(server, user, token, key,
-                                            fields=["issuetype", "resolution", "status"])["fields"]
+                                            fields=["issuetype", "resolution", "status", "labels"])["fields"]
             except urllib.error.HTTPError as error:
                 # A deleted issue can still be in a stale search index; it is no clone.
                 if error.code == 404 and key in searched:
@@ -694,7 +725,15 @@ def create_clone(server, user, token, source_key, **fields):
         keys = set(candidates) - set(closed)
         if len(keys) > 1:
             raise RuntimeError("multiple clone candidates require reconciliation")
-        return next(iter(keys)) if keys else None
+        if keys:
+            return next(iter(keys))
+        # Absent means a replacement write follows: only a released closed clone permits it.
+        for key in sorted(closed):
+            reason = replacement_blocker(closed[key])
+            if reason:
+                raise RuntimeError(f"clone {source_key}: closed clone {key} still blocks a replacement "
+                                   f"({reason}); reconcile before cloning again")
+        return None
     try:
         return perform(server, "clone", source_key, fields, read,
                        lambda: create_issue(server, user, token, **fields),

@@ -588,3 +588,84 @@ class TestHumanInvalidatedClone:
 
         assert found.startswith("RHAISTRAT-") and found != "RHAISTRAT-7999"
         assert _strats(jira) == [found]
+
+
+def _create_clone_directly(jira, rfe_key):
+    """Call the clone helper the way an agent bypassing strategy-create's skip would."""
+    import jira_utils
+    return jira_utils.create_clone(
+        jira.url, "admin", "admin", rfe_key, project="RHAISTRAT", issue_type="Feature",
+        summary="[DRAFT] RFE", description_adf={"type": "doc", "version": 1, "content": []},
+        priority="Major", labels=[])
+
+
+# Each restriction the host's expected create skip records for a closed clone (#142).
+CLOSED_CLONE_RESTRICTIONS = [
+    pytest.param(["strat-creator-human-sign-off"], True, "label: strat-creator-human-sign-off",
+                 id="human-sign-off"),
+    pytest.param(["strat-creator-needs-attention"], True, "label: strat-creator-needs-attention",
+                 id="needs-attention"),
+    pytest.param(["strat-creator-rubric-pass"], True, "label: strat-creator-rubric-pass", id="rubric-pass"),
+    pytest.param(["strat-creator-processing"], True, "label: strat-creator-processing", id="processing"),
+    pytest.param(["unrelated"], False, "closed without pipeline provenance", id="non-pipeline-provenance"),
+]
+
+
+class TestClosedCloneRestrictions:
+    """#142: create_clone() itself refuses a replacement while a closed clone is not released."""
+
+    @pytest.mark.parametrize("labels,marked,reason", CLOSED_CLONE_RESTRICTIONS)
+    def test_restricted_closed_clone_blocks_a_direct_replacement(self, jira, labels, marked, reason):
+        jira.create("RHAIRFE-7110", "RFE", "Description.")
+        own = [_marker(jira, "RHAIRFE-7110")] if marked else []
+        jira.create("RHAISTRAT-7110", "[DRAFT] Closed", "Old.", issue_type="Feature",
+                    labels=own + labels, status="Closed", resolution="Obsolete")
+        _link(jira, "RHAISTRAT-7110", "RHAIRFE-7110")
+
+        with pytest.raises(RuntimeError, match="closed clone RHAISTRAT-7110 still blocks a replacement"
+                                              rf" \({reason}\)"):
+            _create_clone_directly(jira, "RHAIRFE-7110")
+        assert _strats(jira) == ["RHAISTRAT-7110"]  # no replacement written
+        assert _cloners(jira, "RHAIRFE-7110") == ["RHAISTRAT-7110"]
+
+    @pytest.mark.parametrize("labels,marked,reason", CLOSED_CLONE_RESTRICTIONS)
+    def test_unique_open_replacement_is_still_imported(self, jira, labels, marked, reason):
+        marker = _marker(jira, "RHAIRFE-7120")
+        jira.create("RHAIRFE-7120", "RFE", "Description.")
+        jira.create("RHAISTRAT-7120", "[DRAFT] Closed", "Old.", issue_type="Feature",
+                    labels=([marker] if marked else []) + labels, status="Closed", resolution="Obsolete")
+        _link(jira, "RHAISTRAT-7120", "RHAIRFE-7120")
+        jira.create("RHAISTRAT-7121", "[DRAFT] Replacement", "New.", issue_type="Feature",
+                    labels=[marker], status="New")
+
+        assert _create_clone_directly(jira, "RHAIRFE-7120") == "RHAISTRAT-7121"
+        assert _strats(jira) == ["RHAISTRAT-7120", "RHAISTRAT-7121"]
+
+    def test_released_closed_clone_with_provenance_label_gets_a_replacement(self, jira):
+        # Pipeline provenance by label (no marker), no gate or lock label: released.
+        jira.create("RHAIRFE-7130", "RFE", "Description.")
+        jira.create("RHAISTRAT-7130", "[DRAFT] Closed", "Old.", issue_type="Feature",
+                    labels=["strat-creator-auto-created"], status="Closed", resolution="Obsolete")
+        _link(jira, "RHAISTRAT-7130", "RHAIRFE-7130")
+
+        new = _create_clone_directly(jira, "RHAIRFE-7130")
+        assert new != "RHAISTRAT-7130"
+        assert _strats(jira) == sorted(["RHAISTRAT-7130", new])
+
+    def test_closed_candidate_without_labels_field_fails_closed(self, jira, monkeypatch):
+        import jira_utils
+        jira.create("RHAIRFE-7140", "RFE", "Description.")
+        jira.create("RHAISTRAT-7140", "[DRAFT] Closed", "Old.", issue_type="Feature",
+                    labels=[_marker(jira, "RHAIRFE-7140")], status="Closed", resolution="Obsolete")
+        real_get = jira_utils.get_issue
+
+        def get_without_labels(server, user, token, key, fields=None):
+            data = real_get(server, user, token, key, fields=fields)
+            if key == "RHAISTRAT-7140":
+                data["fields"].pop("labels", None)
+            return data
+        monkeypatch.setattr(jira_utils, "get_issue", get_without_labels)
+
+        with pytest.raises(RuntimeError, match="lacks labels"):
+            _create_clone_directly(jira, "RHAIRFE-7140")
+        assert _strats(jira) == ["RHAISTRAT-7140"]
