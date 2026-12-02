@@ -15,6 +15,7 @@
 # Selected by --type initiative-strategy or by its ids (type_registry.resolve); the default stays rfe-strategy.
 schema_version: 1
 type: initiative-strategy
+org: rhai                                               # owning org (Red Hat AI); recorded as usage.json org by post-strategy.sh -> telemetry_bundle.py --org
 display: { entity: Initiative Strategy, entity_plural: Initiative Strategies }
 kind: strategy
 

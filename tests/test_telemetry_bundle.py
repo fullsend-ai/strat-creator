@@ -1,6 +1,6 @@
 """telemetry_bundle.py: the agentic-telemetry/v1 folder every pipeline publishes.
 
-Shared by strat-creator, strat-pipeline, epic-decomposer and rfe-autofixer; only
+Shared by strat-creator, epic-decomposer and rfe-autofixer; only
 SCRIPT differs between the copies."""
 
 import base64
@@ -118,6 +118,7 @@ TOTAL_KEYS = [
 USAGE_KEYS = [
     "schema",
     "pipeline",
+    "org",
     "run_id",
     "ci",
     "source",
@@ -418,6 +419,67 @@ class TelemetryBundleTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.usage(out)["run_id"], "r")
+        self.assertIsNone(self.usage(out)["org"])
+
+    def test_org_is_recorded_right_after_the_pipeline(self):
+        out = self.tmp / "telemetry"
+        usage = self.bundle.write_bundle(str(out), "p", run_id="r", otel_log=str(self.otel), org="rhai")
+        self.assertEqual(usage["org"], "rhai")
+        written = self.usage(out)
+        self.assertEqual(written["org"], "rhai")
+        self.assertEqual(list(written), USAGE_KEYS)
+        keys = list(written)
+        self.assertEqual(keys.index("org"), keys.index("pipeline") + 1)
+
+    def test_absent_or_empty_org_is_null(self):
+        for kwargs in ({}, {"org": None}, {"org": ""}):
+            with self.subTest(**kwargs):
+                out = self.tmp / "telemetry"
+                with mock.patch("sys.stderr") as stderr:
+                    self.bundle.write_bundle(str(out), "p", otel_log=str(self.otel), **kwargs)
+                self.assertIsNone(self.usage(out)["org"])
+                self.assertNotIn("--org", "".join(str(c) for c in stderr.write.call_args_list))
+
+    def test_a_malformed_org_is_null_with_a_warning_that_does_not_echo_it(self):
+        for bad in ("Bad Org", "rhai;rm", "RHAI", "-rhai", "a" * 65, "rhai\n", 2024):
+            with self.subTest(org=bad):
+                out = self.tmp / "telemetry"
+                with mock.patch("sys.stderr") as stderr:
+                    self.bundle.write_bundle(str(out), "p", otel_log=str(self.otel), org=bad)
+                warned = "".join(c.args[0] for c in stderr.write.call_args_list)
+                self.assertIn("--org is not a plain lowercase identifier; not recorded", warned)
+                self.assertNotIn(str(bad).strip(), warned)
+                usage = self.usage(out)
+                self.assertIsNone(usage["org"])
+                if isinstance(bad, str) and bad.strip() != "rhai":
+                    self.assertNotIn(bad, (out / "usage.json").read_text())
+
+    def test_cli_records_org(self):
+        out = self.tmp / "telemetry"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--out", str(out), "--pipeline", "p", "--org", "rhai",
+             "--otel-log", str(self.otel)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={k: v for k, v in os.environ.items()},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.usage(out)["org"], "rhai")
+
+    def test_cli_drops_a_malformed_org(self):
+        out = self.tmp / "telemetry"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--out", str(out), "--pipeline", "p", "--org", "Bad Org"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={k: v for k, v in os.environ.items()},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.usage(out)["org"])
+        self.assertIn("--org is not a plain lowercase identifier", result.stderr)
+        self.assertNotIn("Bad Org", result.stderr + result.stdout)
 
     def test_stored_logs_keep_numbers_and_ids_but_not_content(self):
         secret = "do-not-store-this-text"

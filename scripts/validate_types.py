@@ -2,7 +2,8 @@
 """Gate 1 for types/: every types/<name>/type.yaml validates against types/_schema/type.schema.json.
 
 The shape of rfe-creator's scripts/validate_types.py (its JSON-Schema gate, the data-only rule, the
-directory-name rule and the per-tracker binding uniqueness lint), copied rather than imported: the
+directory-name rule, the per-tracker binding uniqueness lint and the rule that every concrete type
+declares `org`), copied rather than imported: the
 stations share configuration vocabulary, not code. rfe-creator's further
 lints (launcher tokens, typed-file existence, rubric checkout) arrive here with the consumers that
 need them.
@@ -16,6 +17,7 @@ Exit codes: 0 clean, 1 findings, 2 usage or missing dependency.
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +27,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ROOT = REPO_ROOT / "types"
 SCHEMA_RELPATH = Path("_schema") / "type.schema.json"
 DESCRIPTOR_FILENAME = "type.yaml"
+# The telemetry bundler's ORG_RE (.fullsend/shared/publish/telemetry_bundle.py). The schema's pattern says the
+# same, but JSON Schema patterns are searches where `$` also matches before a trailing newline.
+ORG_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 # Nothing executable lives under types/ (rfe-creator types/README.md "Data only").
 CODE_SUFFIXES = (".py", ".sh", ".bash", ".zsh")
 
@@ -111,6 +116,16 @@ def validate_dir(type_dir, schema, root):
         findings.append(
             f"{rel}/{DESCRIPTOR_FILENAME}: 'type: {data.get('type')}' does not match the "
             f"directory name {type_dir.name!r}"
+        )
+    if "org" not in data:
+        findings.append(
+            f"{rel}/{DESCRIPTOR_FILENAME}: missing 'org': every concrete type declares its owning "
+            "org (recorded as usage.json org by the telemetry bundler)"
+        )
+    elif isinstance(data["org"], str) and not ORG_RE.fullmatch(data["org"]):
+        findings.append(
+            f"{rel}/{DESCRIPTOR_FILENAME}: $.org: not a lowercase identifier of at most 64 characters "
+            "(the telemetry bundler would record null)"
         )
     findings.extend(schema_messages(data, schema, f"{rel}/{DESCRIPTOR_FILENAME}"))
     return findings, data

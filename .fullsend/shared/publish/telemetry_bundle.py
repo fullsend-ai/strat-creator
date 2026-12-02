@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Write a run's telemetry folder: one layout for every agentic pipeline.
 
-Vendored byte-for-byte into strat-creator, strat-pipeline, epic-decomposer and
-rfe-autofixer. Change it in all four (or move it to agentic-ci) so the results
-repos keep one contract.
+Vendored byte-for-byte into strat-creator, epic-decomposer and rfe-autofixer.
+Change it in all three (or move it to agentic-ci) so the results repos keep one
+contract.
 
 Layout (contract "agentic-telemetry/v1"), written to --out, which each pipeline
 places at <run folder>/telemetry in its results repo:
@@ -18,6 +18,8 @@ usage.json:
 
     schema      "agentic-telemetry/v1"
     pipeline    producing pipeline (strat-pipeline, epic-decomposer, rfe-autofixer)
+    org         owning org passed by the caller (e.g. "rhai": the run's type
+                descriptor org, or a pipeline's fixed value), or null
     run_id      the run folder's name, or null when the caller cannot know it
     ci          GitLab project, pipeline id, job id, job name, job URL (null outside CI)
     source      what the totals come from: "claude-otel", "fullsend-metrics" or null
@@ -52,14 +54,14 @@ field; nothing from the input is copied without its type and format checked:
   - names (span, event, metric, scope) and log bodies only when they are in
     the known vocabulary (SAFE_NAME), else replaced with "redacted".
 metrics.json is stored as its usage fields only (METRICS_FIELDS); if it does
-not parse, no raw copy is kept. CI fields in usage.json must match their
-GitLab formats or are null. Every file is then checked against the CI secret
-values in the environment (same rule as strat-creator's fullsend-redact.py): a
-raw file with a match is not stored, and a usage.json with a match is not
-written. Totals are computed from the original inputs; the strings they
-carry into usage.json (model names, timestamps) must pass the same identifier
-and timestamp checks, or the model is recorded as "unknown" and the timestamp
-is ignored.
+not parse, no raw copy is kept. CI fields in usage.json must match their GitLab
+formats, and org must match ORG_RE, or they are null. Every file is then
+checked against the CI secret values in the environment (same rule as
+strat-creator's fullsend-redact.py): a raw file with a match is not stored, and
+a usage.json with a match is not written. Totals are computed from the original
+inputs; the strings they carry into usage.json (model names, timestamps) must
+pass the same identifier and timestamp checks, or the model is recorded as
+"unknown" and the timestamp is ignored.
 
 Totals prefer the Claude Code OTEL log (per-request api_request events), else
 Fullsend's metrics.json. Output is deterministic for the same inputs (no
@@ -230,6 +232,7 @@ CI_FORMATS = {
     "job_name": re.compile(r"^[A-Za-z0-9_.:\[\], /-]{1,255}$"),
     "job_url": re.compile(r"^https://[A-Za-z0-9.-]+(?::\d+)?/[A-Za-z0-9_./-]+/-/jobs/\d+$"),
 }
+ORG_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 
 
 def warn(message):
@@ -640,7 +643,7 @@ def _ci():
     return values if any(values.values()) else None
 
 
-def _build(out, pipeline, run_id, sources):
+def _build(out, pipeline, run_id, sources, org=None):
     raw_dir = os.path.join(out, "raw")
     os.makedirs(raw_dir)
     secrets = _secret_values()
@@ -673,9 +676,14 @@ def _build(out, pipeline, run_id, sources):
             summary["started_at"], summary["finished_at"] = span_times(span_log)
         except (OSError, ValueError, AttributeError, TypeError, RecursionError) as error:
             warn(f"cannot read span times from {span_log}: {error}")
+    org = org or None
+    if org is not None and (not isinstance(org, str) or not ORG_RE.fullmatch(org)):
+        warn("--org is not a plain lowercase identifier; not recorded")
+        org = None
     usage = {
         "schema": SCHEMA,
         "pipeline": pipeline,
+        "org": org,
         "run_id": run_id or None,
         "ci": _ci(),
         "source": source,
@@ -694,7 +702,7 @@ def _build(out, pipeline, run_id, sources):
     return usage
 
 
-def write_bundle(out, pipeline, run_id=None, otel_log=None, fullsend_run_dir=None):
+def write_bundle(out, pipeline, run_id=None, otel_log=None, fullsend_run_dir=None, org=None):
     """Write <out>/usage.json and <out>/raw/*.gz, replacing <out> only once complete."""
     sources = []
     if otel_log:
@@ -718,7 +726,7 @@ def write_bundle(out, pipeline, run_id=None, otel_log=None, fullsend_run_dir=Non
     staging = tempfile.mkdtemp(prefix=".telemetry-", dir=parent)
     try:
         build = os.path.join(staging, "telemetry")
-        usage = _build(build, pipeline, run_id, sources)
+        usage = _build(build, pipeline, run_id, sources, org=org)
         if os.path.lexists(out):
             if os.path.isdir(out) and not os.path.islink(out):
                 shutil.rmtree(out)
@@ -737,12 +745,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--out", required=True, help="telemetry folder to (re)write")
     parser.add_argument("--pipeline", required=True, help="producing pipeline name")
+    parser.add_argument("--org", default=None,
+                        help="owning org (e.g. the run's type descriptor org); recorded as usage.json org")
     parser.add_argument("--run-id", default=None, help="name of the run's results folder")
     parser.add_argument("--otel-log", default=None, help="Claude Code OTEL collector log")
     parser.add_argument("--fullsend-run-dir", default=None,
                         help="Fullsend run directory holding metrics.json / run-telemetry.jsonl")
     args = parser.parse_args(argv)
-    write_bundle(args.out, args.pipeline, args.run_id, args.otel_log, args.fullsend_run_dir)
+    write_bundle(args.out, args.pipeline, args.run_id, args.otel_log, args.fullsend_run_dir,
+                 org=args.org)
 
 
 if __name__ == "__main__":
