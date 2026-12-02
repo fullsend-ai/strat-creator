@@ -55,8 +55,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from find_strat_for_rfe import find_strat_clones  # noqa: E402
-from jira_utils import get_issue, require_env  # noqa: E402
-from lock_issues import BLOCKING_LABELS  # noqa: E402
+from jira_utils import CLONE_TERMINAL_STATUSES, get_issue, pipeline_made, require_env  # noqa: E402
+from lock_issues import BLOCKING_LABELS, PROCESSING_LABEL  # noqa: E402
 from strat_freshness import initialize, reusable  # noqa: E402
 from strat_history import ACTIVE_STATUSES  # noqa: E402
 from type_registry import LEGACY_DEFAULT_TYPE  # noqa: E402
@@ -161,7 +161,11 @@ def resume_point(rfe, previous, desc):
         if REFINED_LABEL not in labels and not labels & set(GATE_LABELS):
             return "create", None
     else:
-        clones = [c for c in find_strat_clones(server, user, token, rfe) if c["status"] not in ACTIVE_STATUSES]
+        all_clones = find_strat_clones(server, user, token, rfe)
+        for clone in all_clones:  # a contradictory clone stops the RFE, as in batch discovery
+            if clone.get("contradiction"):
+                return None, f"{clone['key']} contradictory clone state: {clone['contradiction']}"
+        clones = [c for c in all_clones if c["status"] not in ACTIVE_STATUSES]
         if len(clones) != 1:
             return "create", None  # none: Path B clone; several: strategy-create skips and records why
         strat, labels = clones[0]["key"], set(clones[0]["labels"])
@@ -218,8 +222,32 @@ def expected_create_skip(rfe, settings, desc):
         if excluded:
             return f"excluded label: {', '.join(sorted(excluded))}"
         return None  # nothing is cloned; the processed labels are resume_point's gates
-    clones = find_strat_clones(server, user, token, rfe)
+    all_clones = find_strat_clones(server, user, token, rfe)
+    # A clone whose resolution contradicts its status stops this RFE for reconciliation, as batch
+    # discovery quarantines it, even beside an open replacement.
+    for clone in all_clones:
+        if clone.get("contradiction"):
+            return f"{clone['key']} contradictory clone state: {clone['contradiction']}"
+    # A clone a person closed is invalidated, not done work: with nothing else, Path B
+    # builds a replacement (create_clone neither adopts nor relinks the closed one).
+    clones = [c for c in all_clones if c["status"] not in CLONE_TERMINAL_STATUSES]
     open_clones = [c for c in clones if c["status"] not in ACTIVE_STATUSES]
+    # A closed clone that still carries a gate or lock label was never cleared: it keeps
+    # blocking replacement, as it does in batch discovery (skip_labels), unless exactly one
+    # open clone already exists, which batching also treats as the replacement.
+    if len(open_clones) != 1:
+        for clone in all_clones:
+            if clone["status"] in CLONE_TERMINAL_STATUSES:
+                for label in (*GATE_LABELS, PROCESSING_LABEL):
+                    if label in clone["labels"]:
+                        return f"{clone['key']} already processed (label: {label})"
+    # Only a pipeline-made closed clone is released for replacement, as in batch discovery: a
+    # legacy or manually created closed STRAT keeps blocking, unless exactly one open clone
+    # already exists (the replacement).
+    if len(open_clones) != 1:
+        for clone in all_clones:
+            if clone["status"] in CLONE_TERMINAL_STATUSES and not pipeline_made(clone["labels"]):
+                return f"{clone['key']} closed without pipeline provenance"
     if clones and not open_clones:
         return "existing STRAT(s) in active/completed state"
     if len(open_clones) > 1:

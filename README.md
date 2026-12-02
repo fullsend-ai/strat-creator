@@ -67,6 +67,8 @@ Queries RHAISTRAT to find RFEs that already have processed or active strategies,
 - Have a skip label: `strat-creator-rubric-pass`, `strat-creator-needs-attention` or `strat-creator-processing`
 - Are in an active/completed status: `In Progress`, `Review`, `Release Pending`, `Closed`, `Resolved`
 
+A `Closed`/`Resolved` STRAT is one a person invalidated, so its status alone no longer excludes the RFE. If none of the RFE's STRATs has a skip label, a `strat-creator-human-sign-off` label, an active status or an open status, and every closed STRAT carries pipeline provenance (`strat-creator-auto-created` or a `strat-creator-clone-*` label), the RFE stays batchable and `strategy-create` builds a replacement, even if the closed STRAT is still linked. Legacy or manually created closed STRATs keep excluding their RFE; explicit single-RFE and resume runs apply the same rule (the host's expected create skip and `strategy-create` Path A). A STRAT whose resolution contradicts its status (for example `Release Pending` with resolution `Done`) never stops discovery: its RFE stays excluded, even beside an open replacement, and a warning naming the STRAT goes to stderr.
+
 After both stages, the first `batch_size` (default 10) remaining RFEs are selected.
 
 ### Known Pre-Filter Gaps
@@ -76,7 +78,7 @@ The pre-filter is conservative but not perfectly aligned with skill-level gates:
 | Scenario | Pre-filter | Skill | Impact |
 |---|---|---|---|
 | Multiple open STRATs (both New) | Passes | Skips | Wastes a batch slot (rare — 1-2 known cases) |
-| Mixed-status STRATs (one Closed + one New) | Excludes | Would import New one | Under-processes (safe direction) |
+| Mixed-status STRATs (one Closed + one New, no skip labels) | Passes (the lone open STRAT is the replacement) | Imports the New one | None |
 | Just-created STRAT, not yet refined | Passes | Re-imports (idempotent) | Only if pipeline crashes mid-run |
 
 Use `--include-processed` to bypass pre-filtering when needed.
