@@ -388,30 +388,44 @@ def _refresh_clone_candidates(server, user, token, excluded, open_issues, labele
     its live one, filed by its live status (``excluded_statuses`` or not) and live skip labels.
     A clone the live GET does not find (404: deleted, still in a stale index) is dropped. The
     other clones cannot change an exclusion, so they keep their search copy; this bounds the GETs.
+    A live clone can link an RFE its searched copy did not, so the RFE set grows with the live
+    links and the skipped candidates are revisited until no new clone becomes relevant.
     """
-    rfes = _extract_rfe_keys_from_issues([*labeled, *excluded], desc)
     live, gone = {}, set()
-    for issue in [*excluded, *open_issues, *labeled]:
-        key = issue["key"]
-        if key in live or key in gone or not _extract_rfe_keys_from_issues([issue], desc) & rfes:
-            continue
-        try:
-            live[key] = {"key": key, "fields": get_issue(server, user, token, key, fields=_CLONE_FIELDS)["fields"]}
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            gone.add(key)
+    statuses, skip = set(excluded_statuses), set(skip_labels or [])
 
     def searched(batch):
         return [issue for issue in batch if issue["key"] not in live and issue["key"] not in gone]
 
     def status(issue):
         return (issue["fields"].get("status") or {}).get("name")
-    statuses, skip = set(excluded_statuses), set(skip_labels or [])
-    # A live copy without a status files as open, where clone_invalidated quarantines it.
-    return (searched(excluded) + [issue for issue in live.values() if status(issue) in statuses],
-            searched(open_issues) + [issue for issue in live.values() if status(issue) not in statuses],
-            searched(labeled) + [issue for issue in live.values() if _label_names(issue["fields"]) & skip])
+
+    def filed():
+        # A live copy without a status files as open, where clone_invalidated quarantines it.
+        return (searched(excluded) + [issue for issue in live.values() if status(issue) in statuses],
+                searched(open_issues) + [issue for issue in live.values() if status(issue) not in statuses],
+                searched(labeled) + [issue for issue in live.values() if _label_names(issue["fields"]) & skip])
+
+    rfes = _extract_rfe_keys_from_issues([*labeled, *excluded], desc)
+    while True:
+        fetched = False
+        for issue in [*excluded, *open_issues, *labeled]:
+            key = issue["key"]
+            if key in live or key in gone or not _extract_rfe_keys_from_issues([issue], desc) & rfes:
+                continue
+            fetched = True
+            try:
+                live[key] = {"key": key, "fields": get_issue(server, user, token, key, fields=_CLONE_FIELDS)["fields"]}
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                gone.add(key)
+        if not fetched:
+            break
+        # Live links and labels can bring in RFEs the searched copies did not; the set only grows.
+        now_excluded, _, now_labeled = filed()
+        rfes |= _extract_rfe_keys_from_issues([*now_labeled, *now_excluded], desc)
+    return filed()
 
 
 def find_processed_rfe_ids(server, user, token, skip_labels,

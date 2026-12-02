@@ -713,3 +713,22 @@ class TestFindProcessedRfeIds:
             "issuelinks": [{"type": {"name": "Cloners"}, "outwardIssue": {"key": "RHAIRFE-1830"}}]}}
         self._stale_search(monkeypatch, phantoms=[phantom])
         assert "RHAIRFE-1830" not in self._processed(jira)
+
+    def test_refreshed_clone_gaining_a_link_revisits_skipped_candidates(self, jira, monkeypatch):
+        """Excluded clone S1 is indexed as linking only A but live links A and B; S2 is indexed as
+        B's open replacement but has since closed. Reading S1 live brings B in scope, so S2 is read
+        live too: it is closed, not B's replacement, and S1 keeps B excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1840", "RHAISTRAT-2840", status="In Progress")
+        jira.create("RHAIRFE-1841", "RFE RHAIRFE-1841", "Description for RHAIRFE-1841")
+        jira.request("POST", "/rest/api/3/issueLink", {
+            "type": {"name": "Cloners"},
+            "inwardIssue": {"key": "RHAISTRAT-2840"},
+            "outwardIssue": {"key": "RHAIRFE-1841"},
+        })
+        self._setup_linked_pair(jira, "RHAIRFE-1841", "RHAISTRAT-2841",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        only_a = [{"type": {"name": "Cloners"}, "outwardIssue": {"key": "RHAIRFE-1840"}}]
+        self._stale_search(monkeypatch, {
+            "RHAISTRAT-2840": {**self.ACTIVE, "issuelinks": only_a},
+            "RHAISTRAT-2841": {**self.ACTIVE, "status": {"name": "New"}}})
+        assert {"RHAIRFE-1840", "RHAIRFE-1841"} <= self._processed(jira)
