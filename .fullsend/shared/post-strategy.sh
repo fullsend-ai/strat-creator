@@ -115,6 +115,9 @@ TYPE="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("ty
 ORG=""
 if [[ -n "${TYPE}" ]]; then
   ORG="$(python3 "${CLONE}/scripts/type_registry.py" get "${TYPE}" org 2>/dev/null || true)"
+  if [[ -z "${ORG}" ]]; then
+    echo "WARNING: telemetry org not recorded: type_registry.py get ${TYPE} org failed" >&2
+  fi
 fi
 seal_telemetry() {
   # Runs as an `if` condition, where set -e does not apply: return on any failure.

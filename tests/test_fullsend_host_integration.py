@@ -865,6 +865,7 @@ def test_post_script_hands_off_regular_files_and_builds_the_report(host, jira, v
     assert (usage["schema"], usage["pipeline"], usage["org"], usage["run_id"], usage["source"]) == (
         "agentic-telemetry/v1", "strat-pipeline", "rhai", "run-run-2", "fullsend-metrics")
     assert list(usage)[:3] == ["schema", "pipeline", "org"]
+    assert "telemetry org not recorded" not in result.stderr
     assert usage["totals"]["cost_usd"] == 7.72
     assert sorted(p.name for p in (results / "telemetry" / "raw").iterdir()) == [
         "fullsend-metrics.json.gz", "fullsend-telemetry.jsonl.gz"]
@@ -894,6 +895,9 @@ def test_post_script_records_a_null_org_when_the_type_lookup_fails(host, jira, v
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RESULTS_REPO_URL not set" in result.stdout
     assert "telemetry could not be built" not in result.stderr
+    if run_type == "unknown":
+        assert "WARNING: telemetry org not recorded: type_registry.py get no-such-type org failed" in result.stderr
+        assert "unknown type" not in result.stderr  # the registry's own stderr is not echoed
     usage = json.loads((run / "publish" / "results" / "telemetry" / "usage.json").read_text())
     assert usage["org"] is None
     assert usage["source"] == "fullsend-metrics"
