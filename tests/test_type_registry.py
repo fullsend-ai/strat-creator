@@ -350,27 +350,17 @@ def test_jira_utils_derives_the_4c6ae1c_literals(monkeypatch):
 
 # ── the intake gate ───────────────────────────────────────────────────────────────────────
 
-# What build_jql_from_config produced from config/pipeline-settings.yaml on main at b396172.
+# What build_jql_from_config produces from config/pipeline-settings.yaml: the required labels OR any
+# Target Version set (no version name is quoted).
 FROZEN_INTAKE_JQL = (
     'project = RHAIRFE AND (labels = "strat-creator-3.5" OR labels = "strat-creator-3.6" OR labels = "str'
-    'at-creator-3.7" OR labels = "strat-creator-3.8" OR cf[10855] in ("rhoai-3.5", "rhoai-3.5.EA1", "rhoa'
-    'i-3.5.EA2", "rhoai-3.6", "rhoai-3.6.EA1", "rhoai-3.6.EA2", "rhai-3.6", "rhai-3.7", "rhai-3.8", "3.5 '
-    'EA1 RHAII RELEASE", "3.5 EA1 RHOAI RELEASE", "3.5 EA1 RHELAI RELEASE", "3.5 EA2 RHAII RELEASE", "3.5'
-    ' EA2 RHOAI RELEASE", "3.5 EA2 RHELAI RELEASE", "3.5 GA RHAII RELEASE", "3.5 GA RHOAI RELEASE", "3.5 '
-    'GA RHELAI RELEASE", "3.6 EA1 RHAII RELEASE", "3.6 EA1 RHOAI RELEASE", "3.6 EA1 RHELAI RELEASE", "3.6'
-    ' EA2 RHAII RELEASE", "3.6 EA2 RHOAI RELEASE", "3.6 EA2 RHELAI RELEASE", "3.6 GA RHAII RELEASE", "3.6'
-    ' GA RHOAI RELEASE", "3.6 GA RHELAI RELEASE", "3.7 EA RHAII RELEASE", "3.7 EA RHOAI RELEASE", "3.7'
-    ' EA1 RHOAI RELEASE", "3.7 EA RHELAI RELEASE", "3.7 GA RHAII RELEASE", "3.7 GA RHOAI RELEASE",'
-    ' "3.7 GA RHELAI RELEASE", "3.8 EA1'
-    ' RHAII RELEASE", "3.8 EA1 RHOAI RELEASE", "3.8 EA1 RHELAI RELEASE", "3.8 EA2 RHAII RELEASE", "3.8 EA'
-    '2 RHOAI RELEASE", "3.8 EA2 RHELAI RELEASE", "3.8 GA RHAII RELEASE", "3.8 GA RHOAI RELEASE", "3.8 GA '
-    'RHELAI RELEASE")) AND (labels = "rfe-creator-autofix-rubric-pass" OR labels = "tech-reviewed") AND ('
-    'labels NOT IN ("strat-creator-processing") OR labels IS EMPTY) AND status NOT IN ("Closed", "Resolve'
-    'd", "Draft") ORDER BY key ASC'
+    'at-creator-3.7" OR labels = "strat-creator-3.8" OR cf[10855] is not EMPTY) AND (labels = "rfe-creato'
+    'r-autofix-rubric-pass" OR labels = "tech-reviewed") AND (labels NOT IN ("strat-creator-processing") '
+    'OR labels IS EMPTY) AND status NOT IN ("Closed", "Resolved", "Draft") ORDER BY key ASC'
 )
 
 
-def test_intake_jql_is_the_b396172_text():
+def test_intake_jql_is_the_required_labels_or_any_target_version():
     assert jira_utils.build_jql_from_type(REG.get(SHIPPED)) == FROZEN_INTAKE_JQL
     assert jira_utils.build_jql_from_type() == FROZEN_INTAKE_JQL
 
@@ -608,7 +598,7 @@ def test_vendored_skill_scripts_find_the_types(tmp_path):
                    check=True, capture_output=True, text=True)
     scripts = target / ".claude/skills/strategy-create/scripts"
     assert not scripts.is_symlink()
-    for argv in (["fetch_issue.py", "--help"], ["type_registry.py", "list"]):
+    for argv in (["fetch_issue.py", "--help"], ["type_registry.py", "list"], ["clone_issue.py", "--help"]):
         process = subprocess.run([sys.executable, str(scripts / argv[0]), *argv[1:]], cwd=tmp_path,
                                  env={**os.environ, "PYTHONPATH": ""}, capture_output=True, text=True, timeout=30)
         assert process.returncode == 0, process.stderr

@@ -15,6 +15,7 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
+import jira_utils  # noqa: E402
 import type_registry  # noqa: E402
 
 CONTRACT = yaml.safe_load((REPO / "tests" / "fixtures" / "epic-decomposer-contract.yaml").read_text(encoding="utf-8"))
@@ -29,9 +30,12 @@ def handoff_gaps(desc):
     labels = desc.get("conventions.labels")
     if {labels["rubric_pass"], labels["human_sign_off"]} != set(CONTRACT["labels_all"]):
         gaps.add("labels")
-    # A settings file's target_versions render as the Target Version field (jira_utils.build_jql_from_config).
+    # A settings file's target_version_field (any Target Version) or target_versions (a static list)
+    # render as the Target Version clause (jira_utils.build_jql_from_config).
     settings = yaml.safe_load((REPO / desc.get("discovery.settings")).read_text(encoding="utf-8"))
-    if CONTRACT["target_version_field"] != "customfield_10855" or not settings["jql"].get("target_versions"):
+    jql = settings["jql"]
+    gated = "target_version_field" in jql or jql.get("target_versions")
+    if CONTRACT["target_version_field"] != jira_utils.target_version_field(jql) or not gated:
         gaps.add("target_version")
     key = desc.get("identity.jira.key_prefixes")[0] + "1"
     if not re.fullmatch(CONTRACT["id_pattern"], key):

@@ -1198,13 +1198,73 @@ def test_expected_skip_mirrors_the_path_a_label_gate(monkeypatch):
     monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: [
         {"key": "RHAISTRAT-1", "status": "New", "labels": ["strat-creator-rubric-pass"]}])
     settings = {"jql": {"required_labels": ["strat-creator-3.7"], "quality_labels": ["tech-reviewed"],
-                        "excluded_statuses": ["Closed"], "target_versions": []}}
+                        "excluded_statuses": ["Closed"]}}
     rfe = prepare_run.load_types().get("rfe-strategy")
     assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) == \
         "RHAISTRAT-1 already processed (label: strat-creator-rubric-pass)"
     monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: [
         {"key": "RHAISTRAT-1", "status": "New", "labels": ["strat-creator-auto-created"]}])
     assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) is None
+
+
+def test_expected_skip_release_scope_is_a_label_or_any_target_version(monkeypatch):
+    sys.path.insert(0, str(SHARED))
+    import prepare_run
+
+    fields = {"status": {"name": "New"}, "labels": ["tech-reviewed"]}
+    requested = []
+
+    def fake_issue(*args, **kwargs):
+        requested.append(kwargs["fields"])
+        return {"fields": dict(fields)}
+
+    monkeypatch.setattr(prepare_run, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(prepare_run, "get_issue", fake_issue)
+    monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: [])
+    settings = {"jql": {"required_labels": ["strat-creator-3.7"], "target_version_field": 12345,
+                        "quality_labels": ["tech-reviewed"]}}
+    rfe = prepare_run.load_types().get("rfe-strategy")
+    skip = "release scope: no required label or target version"
+    assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) == skip
+    assert "customfield_12345" in requested[-1]
+    # Any Target Version counts, whatever its name; so does a required label.
+    fields["customfield_12345"] = [{"name": "an unlisted version"}]
+    assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) is None
+    fields["customfield_12345"] = []
+    fields["labels"] = ["tech-reviewed", "strat-creator-3.7"]
+    assert prepare_run.expected_create_skip("RHAIRFE-1", settings, rfe) is None
+
+
+def test_expected_skip_release_scope_gate_follows_the_settings_file(monkeypatch):
+    sys.path.insert(0, str(SHARED))
+    import prepare_run
+
+    fields = {"status": {"name": "New"}, "labels": ["opt-in-quality"], "issuetype": {"name": "Initiative"},
+              "customfield_10855": [{"name": "an unlisted version"}], "customfield_12345": []}
+    monkeypatch.setattr(prepare_run, "require_env", lambda: ("s", "u", "t"))
+    monkeypatch.setattr(prepare_run, "get_issue", lambda *a, **k: {"fields": dict(fields)})
+    monkeypatch.setattr(prepare_run, "find_strat_clones", lambda *a: [])
+    initiative = prepare_run.load_types().get("initiative-strategy")
+    skip = "release scope: no required label or target version"
+
+    # (a) Label-only config: a Target Version does not substitute for the opt-in label.
+    label_only = {"jql": {"issue_type": "Initiative", "required_labels": ["opt-in"]}}
+    assert prepare_run.expected_create_skip("RHAISTRAT-1", label_only, initiative) == skip
+    fields["labels"] = ["opt-in-quality", "opt-in"]
+    assert prepare_run.expected_create_skip("RHAISTRAT-1", label_only, initiative) is None
+    fields["labels"] = ["opt-in-quality"]
+
+    # (b) A same-ticket type whose settings set target_version_field is gated on that field alone.
+    by_field = {"jql": {"issue_type": "Initiative", "target_version_field": 12345}}
+    assert prepare_run.expected_create_skip("RHAISTRAT-1", by_field, initiative) == skip
+    fields["customfield_12345"] = [{"name": "any version"}]
+    assert prepare_run.expected_create_skip("RHAISTRAT-1", by_field, initiative) is None
+
+    # (c) The static override narrows JQL discovery only: the gate still passes an unlisted version.
+    override = {"jql": {"issue_type": "Initiative", "required_labels": ["opt-in"],
+                        "target_versions": ["3.7 GA RHOAI RELEASE"]}}
+    fields["customfield_10855"] = [{"name": "3.6 EA1 RHOAI RELEASE"}]
+    assert prepare_run.expected_create_skip("RHAISTRAT-1", override, initiative) is None
 
 
 PIPELINE_MADE = ["strat-creator-auto-created"]

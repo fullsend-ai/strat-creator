@@ -25,8 +25,13 @@ SOURCE_TREES = ("scripts", "config", "workflows", "types", ".claude/skills", ".c
 SOURCE_FILES = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude-plugin/plugin.json", "hooks/hooks.json")
 OWN_LABELS = {"strat-creator-processing", "strat-creator-auto-created", "strat-creator-auto-refined",
               "strat-creator-rubric-pass", "strat-creator-needs-attention"}
-RFE_FIELDS = ("summary", "description", "priority", "components", "versions", "fixVersions",
-              "customfield_10855", "parent", "status", "labels")
+
+
+def rfe_fields():
+    """The RFE fields freshness digests; Target Versions use the configured custom field."""
+    from jira_utils import target_version_field
+    return ("summary", "description", "priority", "components", "versions", "fixVersions",
+            target_version_field(), "parent", "status", "labels")
 
 
 class StaleTicket(ValueError):
@@ -187,7 +192,7 @@ def jira_rfe(key, work_type=None):
     server, user, token = require_env()
     if not all((server, user, token)):
         raise ValueError("freshness needs Jira credentials to recheck live inputs")
-    fields = get_issue(server, user, token, key, fields=list(RFE_FIELDS))["fields"]
+    fields = get_issue(server, user, token, key, fields=list(rfe_fields()))["fields"]
     own = work_type.get("conventions.label_prefix") + "-" if work_type.same_ticket else None
     fields["labels"] = sorted(x for x in checked_labels(fields.get("labels"))
                               if x != "strat-creator-processing" and not x.startswith("strat-creator-owner-")

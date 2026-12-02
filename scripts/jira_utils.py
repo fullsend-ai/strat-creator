@@ -218,6 +218,41 @@ def query_label_counts(server, user, token, labels):
     return counts
 
 
+DEFAULT_TARGET_VERSION_FIELD = "10855"
+_target_version_field_default = None
+
+
+def target_version_field(jql_cfg=None):
+    """The Jira custom field id (``customfield_<N>``) holding an issue's Target Versions.
+
+    ``jql_cfg`` is a settings file's ``jql`` block; its ``target_version_field`` (a number, the
+    part after ``customfield_``) names the field, default 10855. With no block, the default
+    type's settings file is read (once), which is what the clone, create and freshness code
+    use: they are not tied to one settings file. A missing settings file means the default.
+
+    The field must be a multi-version picker (an array of version objects). Freshness and
+    history protection (``strat_freshness.rfe_fields``, ``strat_history``) read the default
+    type's field only, so a per-type ``target_version_field`` that differs from the default
+    would not be covered by them; both shipped types resolve 10855.
+    """
+    global _target_version_field_default
+    if jql_cfg is None:
+        if _target_version_field_default is None:
+            import yaml
+            try:
+                with open(os.path.join(type_registry.PLUGIN_ROOT, _TYPE.get("discovery.settings"))) as f:
+                    cfg = (yaml.safe_load(f) or {}).get("jql") or {}
+            except OSError:
+                cfg = {}
+            _target_version_field_default = target_version_field(cfg)
+        return _target_version_field_default
+    field = str(jql_cfg.get("target_version_field", DEFAULT_TARGET_VERSION_FIELD)).strip()
+    field = field.removeprefix("customfield_")
+    if not field.isdigit():
+        raise ValueError(f"jql.target_version_field must be a Jira custom field number, got {field!r}")
+    return f"customfield_{field}"
+
+
 def build_jql_from_config(config_path):
     """Build a JQL query string from pipeline-settings.yaml."""
     import yaml
@@ -228,6 +263,7 @@ def build_jql_from_config(config_path):
     issue_type = jql_cfg.get("issue_type")  # a project two types share (RHAISTRAT: Features, Initiatives)
     required = jql_cfg.get("required_labels", [])
     target_versions = jql_cfg.get("target_versions", [])
+    version_field = target_version_field(jql_cfg)
     quality = jql_cfg.get("quality_labels", [])
     excluded_labels = jql_cfg.get("excluded_labels", [])
     excluded = jql_cfg.get("excluded_statuses", [])
@@ -237,10 +273,17 @@ def build_jql_from_config(config_path):
     if issue_type:
         clauses.append(f'issuetype = "{issue_type}"')
     label_clause = " OR ".join(f'labels = "{label}"' for label in required)
+    # Release scope by Target Version, OR'd with the labels. `target_versions` (a static list) is
+    # the narrowing override: it wins and yields `in (...)`. Otherwise a settings file that names
+    # `target_version_field` accepts any issue with a Target Version set: no version name is ever
+    # quoted, so a Jira rename cannot drop issues. A file without the key has no version clause.
     version_clause = ""
+    cf = version_field.removeprefix("customfield_")
     if target_versions:
         versions_csv = ", ".join(f'"{v}"' for v in target_versions)
-        version_clause = f'cf[10855] in ({versions_csv})'
+        version_clause = f'cf[{cf}] in ({versions_csv})'
+    elif "target_version_field" in jql_cfg:
+        version_clause = f'cf[{cf}] is not EMPTY'
     if label_clause and version_clause:
         clauses.append(f'({label_clause} OR {version_clause})')
     elif label_clause:
@@ -736,7 +779,7 @@ def create_issue(server, user, token, project, issue_type, summary,
     if target_versions:
         # Accept version references as dicts ({"id": ...} / {"name": ...}) or
         # plain name strings.
-        body["fields"]["customfield_10855"] = [
+        body["fields"][target_version_field()] = [
             v if isinstance(v, dict) else {"name": v} for v in target_versions]
     if parent_key:
         body["fields"]["parent"] = {"key": parent_key}

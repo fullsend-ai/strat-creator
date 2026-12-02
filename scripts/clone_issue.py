@@ -27,6 +27,7 @@ from jira_utils import (
     get_project_versions,
     issue_type_name,
     require_env,
+    target_version_field,
 )
 from strat_side_effects import OWNER_PREFIX
 
@@ -39,7 +40,10 @@ _TYPES = type_registry.load()
 _TYPE = _TYPES.get(type_registry.LEGACY_DEFAULT_TYPE)
 _PARENT = _TYPE.get("inputs.0.parent_gate")
 ISSUE_TYPE = _TYPE.get("identity.jira.issue_type")
-COPY_FIELDS = _TYPE.get("inputs.0.copy_fields")
+TARGET_VERSION_FIELD = target_version_field()
+# type.yaml names Target Versions by their default id; the configured field replaces it.
+COPY_FIELDS = [TARGET_VERSION_FIELD if f == "customfield_10855" else f
+               for f in _TYPE.get("inputs.0.copy_fields")]
 DRAFT_PREFIX = _TYPE.get("conventions.summary_prefix.value")
 LOCK_LABEL = _TYPE.get("pipeline.lock.label")
 LINK_TYPE = _TYPE.get("inputs.0.relation.link_type")
@@ -140,7 +144,7 @@ def main():
                   if isinstance(c, dict) and "name" in c]
     affects_versions = [v["name"] for v in fields.get("versions", [])
                         if isinstance(v, dict) and "name" in v]
-    source_tv = [v for v in (fields.get("customfield_10855") or [])
+    source_tv = [v for v in (fields.get(TARGET_VERSION_FIELD) or [])
                  if isinstance(v, dict) and "name" in v]
     target_versions = []
     if source_tv:
