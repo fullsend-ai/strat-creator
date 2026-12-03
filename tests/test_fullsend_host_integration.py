@@ -862,11 +862,46 @@ def test_post_script_hands_off_regular_files_and_builds_the_report(host, jira, v
     assert not (results / "agent-result.json").exists()
     assert "RESULTS_REPO_URL not set" in result.stdout
     usage = json.loads((results / "telemetry" / "usage.json").read_text())
-    assert (usage["schema"], usage["pipeline"], usage["run_id"], usage["source"]) == (
-        "agentic-telemetry/v1", "strat-pipeline", "run-run-2", "fullsend-metrics")
+    assert (usage["schema"], usage["pipeline"], usage["org"], usage["run_id"], usage["source"]) == (
+        "agentic-telemetry/v1", "strat-pipeline", "rhai", "run-run-2", "fullsend-metrics")
+    assert list(usage)[:3] == ["schema", "pipeline", "org"]
+    assert "telemetry org not recorded" not in result.stderr
     assert usage["totals"]["cost_usd"] == 7.72
     assert sorted(p.name for p in (results / "telemetry" / "raw").iterdir()) == [
         "fullsend-metrics.json.gz", "fullsend-telemetry.jsonl.gz"]
+
+
+@pytest.mark.parametrize("run_type", ["unknown", "missing"])
+def test_post_script_records_a_null_org_when_the_type_lookup_fails(host, jira, validated_run, run_type):
+    """The org comes from the run type's descriptor; a lookup that fails records "org": null
+    and changes neither the telemetry seal nor a run that publishes nothing."""
+    jira.create("RHAIRFE-7205", "RFE", "Need.")
+    assert _pre(host, "single", RFE_KEY="RHAIRFE-7205").returncode == 0
+    run_json = host["state"] / "run.json"
+    if run_type == "missing":
+        run_json.unlink()
+    else:
+        record = json.loads(run_json.read_text())
+        run_json.write_text(json.dumps({**record, "type": "no-such-type"}))
+    repo, _, _ = validated_run
+    iteration = host["tmp"] / "iteration"
+    iteration.mkdir()
+    shutil.copy(repo / "output" / "agent-result.json", iteration / "agent-result.json")
+    run = _fullsend_run_dir(host)
+    env = {**host["env"], "REPO_DIR": str(repo), "FULLSEND_VALIDATED_ITERATION_DIR": str(iteration),
+           "FULLSEND_RUN_DIR": str(run), "RESULTS_REPO_URL": "", "RESULTS_PUSH_TOKEN": "",
+           "ORG_PULSE_URL": "", "ORG_PULSE_API_TOKEN": "", "STRAT_PUBLISH_DIR": ""}
+    result = subprocess.run(["bash", str(SHARED / "post-strategy.sh")], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "RESULTS_REPO_URL not set" in result.stdout
+    assert "telemetry could not be built" not in result.stderr
+    if run_type == "unknown":
+        assert "WARNING: telemetry org not recorded: type_registry.py get no-such-type org failed" in result.stderr
+        assert "unknown type" not in result.stderr  # the registry's own stderr is not echoed
+    usage = json.loads((run / "publish" / "results" / "telemetry" / "usage.json").read_text())
+    assert usage["org"] is None
+    assert usage["source"] == "fullsend-metrics"
+    assert (run / "publish" / "telemetry-sealed" / ".sealed").is_file()
 
 
 def test_post_script_finds_the_run_dir_the_way_fullsend_runs_it(host, jira, validated_run):

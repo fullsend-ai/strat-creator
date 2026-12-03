@@ -46,6 +46,9 @@ is no `tracker_ref`: `jira_key` (`identity.tracker_key_field`) already holds the
 ## Adding a type
 
 1. Copy the closest descriptor to `types/<name>/type.yaml` and set `type: <name>` (it must equal the directory).
+   Set `org:` to the owning org (`rhai` for Red Hat AI; a lowercase identifier). `scripts/validate_types.py`
+   requires it on every type, and `.fullsend/shared/post-strategy.sh` records it as `usage.json` `org` in the
+   run's telemetry.
 2. Change `identity` (the tracker binding must be unique across types), `inputs[0]` (upstream type, relation,
    skip_if), `discovery.settings` (a settings file in `config/pipeline-settings.yaml`'s shape: the intake gate, skip
    lists and batch size) and whatever the type does differently. Everything else is the station's — keep it. With

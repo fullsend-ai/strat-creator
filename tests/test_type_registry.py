@@ -307,6 +307,40 @@ def test_gate1_requires_what_the_importers_read(tmp_path, capsys):
     assert "[] should be non-empty" in capsys.readouterr().out
 
 
+def test_shipped_types_declare_org():
+    """Every shipped type names its owning org; post-strategy.sh records it as usage.json org."""
+    for name in SHIPPED_ALL:
+        assert REG.get(name).get("org") == "rhai"
+
+
+def test_registry_cli_gets_org(capsys):
+    """post-strategy.sh reads the org through this exact CLI call."""
+    for name in SHIPPED_ALL:
+        assert type_registry.main(["get", name, "org"]) == 0
+        assert capsys.readouterr().out == "rhai\n"
+
+
+def test_gate1_requires_org(tmp_path, capsys):
+    def drop_org(data):
+        del data["org"]
+
+    root = _dropin(tmp_path, "orgless-strategy", drop_org)
+    assert validate_types.main(["--root", str(root)]) == 1
+    assert "orgless-strategy/type.yaml: missing 'org'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", ["", "Red Hat AI", "RHAI", "1rhai", "rhai;rm", 7, "a" * 65, "rhai\n"])
+def test_gate1_rejects_a_malformed_org(tmp_path, capsys, bad):
+    root = _dropin(tmp_path, "bad-org-strategy", lambda data: data.update(org=bad))
+    assert validate_types.main(["--root", str(root)]) == 1
+    assert "$.org" in capsys.readouterr().out
+
+
+def test_gate1_accepts_the_longest_org_the_bundler_records(tmp_path):
+    root = _dropin(tmp_path, "long-org-strategy", lambda data: data.update(org="a" * 64))
+    assert validate_types.main(["--root", str(root)]) == 0
+
+
 def test_gate1_binding_uniqueness(tmp_path):
     _dropin(tmp_path, "a-strategy")
     _dropin(tmp_path, "b-strategy")  # same (RHAISTRAT, Feature) pair

@@ -105,6 +105,20 @@ if [[ -z "${TELEMETRY_RUN_DIR}" && "${FULLSEND_VALIDATED_ITERATION_DIR%/}" =~ ${
   TELEMETRY_RUN_DIR="${BASH_REMATCH[1]}"
 fi
 TELEMETRY_RUN_DIR="${TELEMETRY_RUN_DIR:-${PWD}}"
+# The run's work-item type (run.json .type, rfe-strategy when absent) names the
+# data repo folder below and, through its descriptor's org, usage.json "org".
+# Read best-effort here so a missing run.json changes neither the seal nor a run
+# that publishes nothing; the folder name below still requires it. An org lookup
+# that fails passes no --org, so usage.json records "org": null.
+TYPE="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("type") or "rfe-strategy")' \
+  "${STRAT_STATE_DIR}/run.json" 2>/dev/null || true)"
+ORG=""
+if [[ -n "${TYPE}" ]]; then
+  ORG="$(python3 "${CLONE}/scripts/type_registry.py" get "${TYPE}" org 2>/dev/null || true)"
+  if [[ -z "${ORG}" ]]; then
+    echo "WARNING: telemetry org not recorded: type_registry.py get ${TYPE} org failed" >&2
+  fi
+fi
 seal_telemetry() {
   # Runs as an `if` condition, where set -e does not apply: return on any failure.
   local inputs="${PUBLISH_DIR}/telemetry-inputs" build="${PUBLISH_DIR}/telemetry-build" name
@@ -126,8 +140,8 @@ seal_telemetry() {
     fi
   done
   python3 "${SHARED}/publish/telemetry_bundle.py" --out "${build}/telemetry" \
-    --pipeline strat-pipeline --run-id "run-$(field run_id)" --fullsend-run-dir "${inputs}" \
-    || return 1
+    --pipeline strat-pipeline ${ORG:+--org "${ORG}"} --run-id "run-$(field run_id)" \
+    --fullsend-run-dir "${inputs}" || return 1
   python3 "${CLONE}/.fullsend/ci/fullsend-redact.py" check "${build}/telemetry/usage.json" \
     || return 1
   mv -- "${build}/telemetry" "${TELEMETRY_SEALED}/telemetry" || return 1
@@ -151,8 +165,12 @@ fi
 
 # One data repo folder per work-item type: RHAISTRAT/ for rfe-strategy (the
 # dashboard and Org Pulse read it), the type's name for any other type.
-SUBDIR="$(python3 -c 'import json, sys; t = json.load(open(sys.argv[1])).get("type") or "rfe-strategy"
-print("RHAISTRAT" if t == "rfe-strategy" else t)' "${STRAT_STATE_DIR}/run.json")"
+if [[ -z "${TYPE}" ]]; then
+  echo "ERROR: cannot read the run's type from ${STRAT_STATE_DIR}/run.json" >&2
+  exit 1
+fi
+SUBDIR="${TYPE}"
+[[ "${TYPE}" != rfe-strategy ]] || SUBDIR=RHAISTRAT
 python3 "${SHARED}/publish/push-results.py" --results-dir "${RESULTS}" \
   --results-repo "${RESULTS_REPO_URL}" --run-id "$(field run_id)" --subdir "${SUBDIR}"
 cd -- "${RESULTS}"

@@ -32,6 +32,11 @@
       "pattern": "^[a-z][a-z0-9-]*$",
       "description": "Type name. MUST equal the directory name types/<type>/; used as the argparse --type choice and as the schema-name stem (<type>-task, <type>-review)."
     },
+    "org": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "description": "Owning org of this work-item type (e.g. rhai for Red Hat AI). Recorded as usage.json org by the pipelines' telemetry bundler (.fullsend/shared/publish/telemetry_bundle.py --org), so cost dashboards can split one org's runs from another's. Optional in the schema (additive, no schema_version bump); scripts/validate_types.py requires it on every concrete type."
+    },
     "display": {
       "type": "object",
       "required": ["entity", "entity_plural"],

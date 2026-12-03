@@ -18,6 +18,7 @@
 # event dispatch); the block stays additive either way.
 schema_version: 1
 type: rfe-strategy
+org: rhai                                               # owning org (Red Hat AI); recorded as usage.json org by post-strategy.sh -> telemetry_bundle.py --org
 display: { entity: Strategy, entity_plural: Strategies }   # strategy-review/SKILL.md:208 "Strategy Review"; README.md:22, generate-report.py:655 "Strategies" — display prose, unpinned
 kind: strategy                                          # rfe-creator's reserved enum value, first real use; no script consumer (the skills + the external CI are the engine)
 
