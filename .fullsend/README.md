@@ -519,8 +519,19 @@ not be treated as a verified new attempt.
 
 A human stop is a run boundary, not a pause inside a run. The pre-script gives
 each RFE a resume point from durable state: the STRAT's Jira labels, plus the
-previous run's progress record when `STRAT_PREVIOUS_PROGRESS` names one. The
-first rule that matches wins:
+previous run's progress record when `STRAT_PREVIOUS_PROGRESS` names one.
+
+A contradictory clone state quarantines the RFE before any table rule is
+evaluated. The RFE is skipped, not locked, with a `contradictory clone state`
+reason, and stays stopped until a human reconciles the clone. A clone linked
+to the RFE is contradictory when its resolution is set but its status is not
+terminal (for example, a reopen that kept its resolution), or when Jira's
+response lacks the resolution or status field. One such clone stops the RFE
+even when an open replacement clone exists. Batch discovery quarantines the
+RFE in the same way. A same-ticket type such as `initiative-strategy` has no
+clone, so this check does not apply to it.
+
+Otherwise, the first rule that matches wins:
 
 | STRAT state | Previous progress | Result |
 |---|---|---|
