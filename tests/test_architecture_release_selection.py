@@ -17,8 +17,11 @@ SPEC.loader.exec_module(config)
 @pytest.mark.parametrize("releases,expected", [
     (["rhoai-3.9", "rhoai-3.10"], "rhoai-3.10"),
     (["rhoai-3.6-ea.2", "rhoai-3.6-ea.10"], "rhoai-3.6-ea.10"),
-    # Preserve the existing suffix convention; change numeric ordering only.
-    (["rhoai-3.6", "rhoai-3.6-ea.2"], "rhoai-3.6-ea.2"),
+    # A bare rhoai-X.Y (GA) corpus outranks its own -ea.N siblings; the
+    # corpus is used for planning, so a newer early-access corpus still
+    # outranks an older GA corpus.
+    (["rhoai-3.6", "rhoai-3.6-ea.2"], "rhoai-3.6"),
+    (["rhoai-3.7", "rhoai-3.8-ea.1"], "rhoai-3.8-ea.1"),
 ])
 @pytest.mark.parametrize("entrypoint", ["ci", "local", "remote"])
 def test_all_fetch_paths_select_the_same_numeric_release(tmp_path, releases, expected, entrypoint):
