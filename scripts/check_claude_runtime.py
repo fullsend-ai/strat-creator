@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
-"""Require the Claude runtime qualified for the S1 hook/transcript adapter."""
+"""Require a Claude Code runtime at or above the minimum qualified for the S1 hook/transcript adapter."""
 import json
 import os
 import re
 import subprocess
 import sys
 
-QUALIFIED_VERSION = "2.1.296"
+# Oldest runtime the S1 hook/transcript adapters were qualified against (PR #85
+# native controls, 2026-10-16). Newer 2.x runtimes are accepted; a future major
+# is refused until requalified.
+MINIMUM_QUALIFIED_VERSION = (2, 1, 296)
+MAXIMUM_QUALIFIED_MAJOR = 3
+
+
+def _format(version):
+    return ".".join(str(part) for part in version)
 
 
 def check(version):
-    match = re.match(r"^(\d+\.\d+\.\d+)\b", version.strip())
-    if not match or match[1] != QUALIFIED_VERSION:
-        raise ValueError(f"S1 requires qualified Claude Code {QUALIFIED_VERSION}; got {version.strip()!r}")
-    return match[1]
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:\s|$)", version.strip())
+    if not match:
+        raise ValueError(f"S1 requires Claude Code >= {_format(MINIMUM_QUALIFIED_VERSION)} (major < {MAXIMUM_QUALIFIED_MAJOR}); got {version.strip()!r}")
+    parsed = (int(match[1]), int(match[2]), int(match[3]))
+    if parsed < MINIMUM_QUALIFIED_VERSION or parsed[0] >= MAXIMUM_QUALIFIED_MAJOR:
+        raise ValueError(f"S1 requires Claude Code >= {_format(MINIMUM_QUALIFIED_VERSION)} (major < {MAXIMUM_QUALIFIED_MAJOR}); got {version.strip()!r}")
+    return _format(parsed)
 
 
 def runtime_version():
@@ -24,7 +35,8 @@ def runtime_version():
 
 def main():
     try:
-        print(json.dumps({"qualified_claude_version": runtime_version()}))
+        print(json.dumps({"claude_version": runtime_version(),
+                          "minimum_qualified_version": _format(MINIMUM_QUALIFIED_VERSION)}))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 2

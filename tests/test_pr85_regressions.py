@@ -184,10 +184,17 @@ def test_failed_handoff_retains_progress_without_following_symlinks(tmp_path):
     assert set(json.loads((snapshot / "manifest.json").read_text())["files"]) == {"tmp/strat-progress.json"}
 
 
-def test_runtime_qualification_rejects_untested_versions():
+def test_runtime_qualification_enforces_minimum_pin():
     from check_claude_runtime import check
     assert check("2.1.296 (Claude Code)") == "2.1.296"
-    for version in ["2.1.286", "2.1.295", "2.1.300", "unknown"]:
+    # The floor is inclusive: anything at or above the qualified minimum passes.
+    assert check("2.1.296") == "2.1.296"
+    assert check("2.1.300 (Claude Code)") == "2.1.300"
+    assert check("2.1.326 (Claude Code)") == "2.1.326"
+    assert check("2.1.346") == "2.1.346"
+    assert check("2.2.0 (Claude Code)") == "2.2.0"
+    # Below the floor, malformed, or an unqualified future major: refuse.
+    for version in ["2.1.286", "2.1.295", "2.1.29", "2.0.5", "1.0.40 (Claude Code)", "3.0.0 (Claude Code)", "unknown"]:
         with pytest.raises(ValueError):
             check(version)
 
@@ -307,9 +314,10 @@ def test_observed_native_fork_payload_is_consumed_without_transcript_recovery(tm
 
 
 def test_native_payload_fixture_version_and_short_hook_timeout_policy():
-    from check_claude_runtime import QUALIFIED_VERSION
+    from check_claude_runtime import MINIMUM_QUALIFIED_VERSION
     fixture = ROOT / "tests/fixtures/native-hooks"
-    assert json.loads((fixture / "provenance.json").read_text())["claude_version"] == QUALIFIED_VERSION
+    recorded = tuple(int(part) for part in json.loads((fixture / "provenance.json").read_text())["claude_version"].split("."))
+    assert recorded >= MINIMUM_QUALIFIED_VERSION
     for name in ("pre-workflow", "refinement-structured-output", "completion-structured-output"):
         event = json.loads((fixture / (name + ".json")).read_text())
         assert event["hook_event_name"] == "PreToolUse"
