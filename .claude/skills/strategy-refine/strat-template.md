@@ -57,11 +57,14 @@ Scale output depth to match the strategy size. All sizes produce all sections �
 <!-- [P0] Must have — blocks ship -->
 <!-- [P1] Should have — important but not blocking -->
 <!-- [P2] Nice to have — defer if effort exceeds estimate -->
-<!-- [Deferred] Explicitly out of scope for this release -->
+<!-- [Deferred] Explicitly out of scope for this release — only when the RFE or SME Input -->
+<!-- explicitly descopes the requirement; cite the source. Deferred RFE requirements stay in -->
+<!-- this list and count toward the size budget and acceptance criteria. -->
 <!-- If ALL items are P0, flag that prioritization may be incomplete. -->
-<!-- When an HLR is already implemented, append status: — **DONE** ([org/repo#NNN](url)) -->
-<!-- Use repository-qualified PR links (e.g., opendatahub-io/models-as-a-service#1363). -->
-<!-- Only mark DONE after verifying the linked PR implements the HLR. -->
+<!-- When an HLR is already implemented, append after its priority marker: — **DONE** ([org/repo#NNN](url)) -->
+<!-- Use only PR references that appear verbatim in the SME Input or RFE comments; copy each -->
+<!-- exactly as written and cite its source. Never construct or guess a URL. If the link -->
+<!-- cannot be verified from the available context, omit DONE. A partially implemented HLR is not DONE. -->
 
 ### Dependencies
 <!-- S: 1-3 dependencies. M: 3-5. L: 5-8. XL: 6-10. -->
@@ -76,9 +79,8 @@ Scale output depth to match the strategy size. All sizes produce all sections �
 <!-- Every NFR must cite its source: (RFE), (architecture context: <doc>), or (Staff Engineer / SME Input). -->
 <!-- Do NOT invent numeric thresholds. If no source specifies a metric, flag it in Open Questions. -->
 <!-- Do NOT write: "good performance", "secure access", "high availability" — not testable. -->
-<!-- Each NFR MUST have either a measurable target (e.g., "P95 < 500ms") or an explicit -->
-<!-- "target TBD — blocked on <document type>" note. Unmeasurable NFRs become untestable gaps -->
-<!-- that surface during test plan creation. -->
+<!-- Each NFR MUST be one of: a measurable threshold from a cited source, a binary-checkable -->
+<!-- condition, or "target TBD — see Open Questions" with the matching Open Questions entry. -->
 - **Performance**: <cite source for each metric; flag missing targets in Open Questions>
 - **Security**: <AuthN/AuthZ, RBAC scope — cite architecture context docs>
 - **Backwards Compatibility**: <migration path, deprecation timeline>
