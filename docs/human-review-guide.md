@@ -42,11 +42,11 @@ CI scores every strategy on 4 dimensions (Feasibility, Testability, Scope, Archi
 ## Setup
 
 1. Use **Claude Code 2.1.296 or newer (2.x)**. The hardened plugin checks this
-   minimum when a session starts and refuses older runtimes. If your install is
-   older or refuses to start, upgrade Claude Code; do not disable the plugin's
-   hooks. The qualified baseline for the S1 hook/transcript adapters is 2.1.296;
-   newer 2.x runtimes are accepted and an unknown major is refused until
-   requalified.
+   minimum when a session starts and refuses runtimes outside that range. If
+   your install is older, upgrade Claude Code. If it is a newer major that is
+   not yet qualified (3.x or later), use a supported 2.x release. Do not
+   disable the plugin's hooks. The qualified baseline for the S1
+   hook/transcript adapters is 2.1.296.
 2. Set Jira credentials:
    ```bash
    export JIRA_SERVER="https://redhat.atlassian.net"

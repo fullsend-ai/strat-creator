@@ -18,12 +18,12 @@ def _format(version):
 
 
 def check(version):
-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:\s|$)", version.strip())
-    if not match:
-        raise ValueError(f"S1 requires Claude Code >= {_format(MINIMUM_QUALIFIED_VERSION)} (major < {MAXIMUM_QUALIFIED_MAJOR}); got {version.strip()!r}")
-    parsed = (int(match[1]), int(match[2]), int(match[3]))
-    if parsed < MINIMUM_QUALIFIED_VERSION or parsed[0] >= MAXIMUM_QUALIFIED_MAJOR:
-        raise ValueError(f"S1 requires Claude Code >= {_format(MINIMUM_QUALIFIED_VERSION)} (major < {MAXIMUM_QUALIFIED_MAJOR}); got {version.strip()!r}")
+    stripped = version.strip()
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:\s|$)", stripped)
+    parsed = (int(match[1]), int(match[2]), int(match[3])) if match else None
+    required = f"Claude Code >= {_format(MINIMUM_QUALIFIED_VERSION)} (major < {MAXIMUM_QUALIFIED_MAJOR})"
+    if parsed is None or parsed < MINIMUM_QUALIFIED_VERSION or parsed[0] >= MAXIMUM_QUALIFIED_MAJOR:
+        raise ValueError(f"S1 requires {required}; got {stripped!r}")
     return _format(parsed)
 
 

@@ -314,10 +314,10 @@ def test_observed_native_fork_payload_is_consumed_without_transcript_recovery(tm
 
 
 def test_native_payload_fixture_version_and_short_hook_timeout_policy():
-    from check_claude_runtime import MINIMUM_QUALIFIED_VERSION
+    from check_claude_runtime import check
     fixture = ROOT / "tests/fixtures/native-hooks"
-    recorded = tuple(int(part) for part in json.loads((fixture / "provenance.json").read_text())["claude_version"].split("."))
-    assert recorded >= MINIMUM_QUALIFIED_VERSION
+    recorded = json.loads((fixture / "provenance.json").read_text())["claude_version"]
+    assert check(recorded) == recorded
     for name in ("pre-workflow", "refinement-structured-output", "completion-structured-output"):
         event = json.loads((fixture / (name + ".json")).read_text())
         assert event["hook_event_name"] == "PreToolUse"

@@ -119,8 +119,8 @@ def test_workflow_runs_headless_under_fullsend_launch_shape(tmp_path):
     (base / "claude-version.txt").write_text(version + "\n")
     sys.path.insert(0, str(repo / "scripts"))
     import check_claude_runtime
-    check_claude_runtime.check(version)  # raises below the qualified minimum; assertion text kept for clarity
-    assert True, "Use a runtime at or above the qualified minimum for this integration"
+    # check() raises below the qualified minimum, so a passing call means the runtime is supported.
+    check_claude_runtime.check(version)
     started = time.monotonic()
     proc = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, timeout=3600)
