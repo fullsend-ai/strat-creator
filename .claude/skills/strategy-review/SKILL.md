@@ -60,6 +60,13 @@ Read the strategy file in `artifacts/strat-tasks/`. If it doesn't exist or hasn'
 
 Check if a prior review exists in `artifacts/strat-reviews/`. If one exists for this strategy, read it — this is a re-review after revisions.
 
+Review files already present when this invocation starts (`{KEY}-review.md`,
+`-review-summary.md`, `-review-comment.md`, role reports, provenance) are stale
+inputs from an earlier run, not evidence that this session composed or published
+anything. Only the Recovery Before Generation check above decides that. Once you
+begin a session in Step 6, Steps 7 (compose) and 8 (publish) are mandatory for it,
+even when review files with plausible content already exist.
+
 ## Step 1a: Pipeline Label Gate
 
 Read the strategy's frontmatter to get the `jira_key`. If `jira_key` is not null, run the scripted gate check:
@@ -239,7 +246,8 @@ that result as a review, rewrite it into a valid report, or rerun the reviewer.
 
 ## Step 7: Compose the captured reviews (AUTOMATED)
 
-Run the deterministic composer once:
+Run the deterministic composer once, after all four reports are captured. Never
+skip it because a review file already exists; that file predates this session:
 
 ```bash
 python3 ${CLAUDE_SKILL_DIR}/scripts/review_composition.py compose {KEY}
