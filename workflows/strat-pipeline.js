@@ -127,17 +127,25 @@ async function refinementCheckpoint(run, keys) {
 // API Error: 400 tools.9.custom.input_schema: input_schema does not support
 // oneOf, allOf, or anyOf at the top level. This is the tool-input boundary.
 // Keep object roots; check cross-field consistency after each handoff.
+// A deferral carries no recommendation, so recommendation cannot be required
+// here; the review step checks it and gives an invalid verdict one reconcile.
 const VERDICT = {
   type: 'object',
   required: ['key'],
   additionalProperties: false,
   properties: {
     key: { type: 'string', pattern: STRAT },
-    recommendation: { type: 'string', enum: ['approve', 'revise', 'reject'] },
-    needs_attention: { type: 'boolean' },
+    recommendation: { type: 'string', enum: ['approve', 'revise', 'reject'],
+      description: 'Required unless deferred is true: the recommendation record-review printed' },
+    needs_attention: { type: 'boolean',
+      description: 'Required unless deferred is true: false exactly when recommendation is approve' },
     deferred: { type: 'boolean' },
   },
 }
+const validVerdict = (verdict, key) => Boolean(verdict) && verdict.key === key &&
+  ['approve', 'revise', 'reject'].includes(verdict.recommendation) &&
+  verdict.needs_attention === (verdict.recommendation !== 'approve')
+const deferredVerdict = (verdict, key) => Boolean(verdict) && verdict.key === key && verdict.deferred === true
 const RESULT = {
   type: 'object',
   additionalProperties: false,
@@ -320,23 +328,38 @@ if (toReview.length) {
       return runDir
     },
     async (runDir, p) => {
-      const verdict = await agent(
+      let verdict = await agent(
         HEADLESS +
           `First run \`python3 scripts/strat_pipeline_state.py ticket-status ${p.strat}\`. ` +
           `If eligible is false, return {"key":"${p.strat}","deferred":true} immediately. Otherwise ` +
           `use the Skill tool to run the ${NS}strategy-review skill with args "${p.strat} --scores-from ${runDir}${dry}". ` +
-          `The scorer already wrote ${runDir}/${p.strat}.result.md. When the skill has finished, run ` +
+          `The scorer already wrote ${runDir}/${p.strat}.result.md. Review files already present before ` +
+          'this skill began are stale; the skill must compose and publish this session\'s review. ' +
+          `When the skill has finished, run ` +
           `\`python3 scripts/strat_pipeline_state.py record-review ${p.strat}\` and return what it prints. ` +
           `If a freshness error occurs, stop and return {"key":"${p.strat}","deferred":true}; do not launch more reviewers.`,
         { label: `review ${p.strat}`, phase: 'Review', schema: VERDICT },
       )
-      if (verdict && verdict.key === p.strat && verdict.deferred === true) {
+      if (!deferredVerdict(verdict, p.strat) && !validVerdict(verdict, p.strat)) {
+        // A missing or inconsistent handoff is not proof the review failed:
+        // record-review finishes a skipped compose/publish from the captured
+        // reports and verifies them, so one bounded reconcile saves the batch.
+        log(`review ${p.strat}: invalid verdict handoff; reconciling with record-review`)
+        verdict = await agent(
+          HEADLESS +
+            `Run \`python3 scripts/strat_pipeline_state.py record-review ${p.strat}\` once and return what it ` +
+            'prints. It composes and publishes only from the reviewer reports this run already captured, ' +
+            'then verifies them. Do not run the review Skill, reviewers or scoring, and do not edit or delete ' +
+            `review files. If it reports a freshness error, return {"key":"${p.strat}","deferred":true}. ` +
+            `If it exits nonzero for any other reason, return {"key":"${p.strat}"}.`,
+          { label: `reconcile review ${p.strat}`, phase: 'Review', schema: VERDICT, effort: 'low' },
+        )
+      }
+      if (deferredVerdict(verdict, p.strat)) {
         log(`review ${p.strat}: deferred; final helper verifies live inputs independently`)
         return null
       }
-      if (!verdict || verdict.key !== p.strat ||
-          !['approve', 'revise', 'reject'].includes(verdict.recommendation) ||
-          verdict.needs_attention !== (verdict.recommendation !== 'approve')) {
+      if (!validVerdict(verdict, p.strat)) {
         fail('review', p.strat)
         return null
       }

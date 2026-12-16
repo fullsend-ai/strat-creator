@@ -15,7 +15,8 @@ Commands (run from the repository root):
   mark refine KEY | mark push [--skipped | --partial]
                             (push covers each refined strategy the push script
                             pushed; --partial after it exited nonzero)
-  record-review KEY         verdict from the review file
+  record-review KEY         verdict from the review file (first finishes a skipped
+                            compose/publish from captured reviewer reports)
   result [--failed STEP[:KEY]]...
                             validate and write result plus saved completion receipt
   completion-status         check whether saved completion can be recovered
@@ -555,6 +556,35 @@ def _mark(args, progress, data):
     return recorded
 
 
+def complete_skipped_composition(key, data):
+    """Finish a skipped compose, and the publication that needs it, from captured reports.
+
+    A review step can capture all four reviewer reports and then call
+    record-review without compose/publish, for example after reading review
+    files left by an earlier run. recover() composes only from this session's
+    verified captured reports; publish() reconciles each Jira effect before
+    writing. Nothing is regenerated, and without the reports this stops with
+    the step that is missing.
+    """
+    root = Path.cwd().resolve()
+    provenance = root / REVIEWS / f"{key}-review-provenance.json"
+    if provenance.exists() or provenance.is_symlink():
+        return
+    progress, _ = _read_progress(data["run_id"])
+    if not any(pair["strat"] == key for pair in (progress.get("create") or {}).get("strategies", [])):
+        return  # The inventory check while recording reports this target.
+    from publish_review import publish
+    from review_composition import recover
+    if recover(root, key) is None:
+        die(f"cannot record review {key}: compose was not run and this session has not captured all "
+            f"four reviewer reports; after they are delivered run "
+            f"`python3 scripts/review_composition.py compose {key}` and "
+            f"`python3 scripts/publish_review.py {key}`, then record-review")
+    print(f"strat_pipeline_state: composed {key} from its captured reviewer reports; publishing it",
+          file=sys.stderr)
+    publish(root, key, dry_run=data.get("dry_run", False))
+
+
 def cmd_record_review(args):
     from review_composition import verify_review
     from strat_freshness import StaleTicket, source_rfe
@@ -563,6 +593,7 @@ def cmd_record_review(args):
     rfe = source_rfe(Path.cwd(), key)
     data = load_input(rfe=rfe)
     try:
+        complete_skipped_composition(key, data)
         manifest = verify_review(Path.cwd().resolve(), key)
         if manifest.get("workflow_run_id") != data["run_id"]:
             die("review composition belongs to another workflow run")
