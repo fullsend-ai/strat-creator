@@ -14,7 +14,8 @@ and no real review work is involved. The strat-scorer agent, parse_results.py,
 apply_scores.py, strat_pipeline_state.py and strategy-review itself (with --scores-from
 and --dry-run) are the repository's own.
 
-This needs an authenticated `claude` CLI (qualified version 2.1.296) and calls the
+This needs an authenticated `claude` CLI (at or above the qualified minimum 2.1.296)
+and calls the
 model, so it is opt-in:
 
     STRAT_WORKFLOW_SMOKE=1 uv run pytest tests/test_strat_pipeline_workflow.py -v -s
@@ -116,7 +117,10 @@ def test_workflow_runs_headless_under_fullsend_launch_shape(tmp_path):
            "--agent", "strat-batch", "--dangerously-skip-permissions", DEFAULT_PROMPT]
     version = subprocess.check_output([cmd[0], "--version"], text=True).strip()
     (base / "claude-version.txt").write_text(version + "\n")
-    assert version.split()[0] == "2.1.296", "Use the qualified runtime for this integration"
+    sys.path.insert(0, str(repo / "scripts"))
+    import check_claude_runtime
+    # check() raises below the qualified minimum, so a passing call means the runtime is supported.
+    check_claude_runtime.check(version)
     started = time.monotonic()
     proc = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True,
                           stdin=subprocess.DEVNULL, timeout=3600)
