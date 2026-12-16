@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-RELEASE = re.compile(r"rhoai-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9._-]+)?")
+RELEASE = re.compile(r"rhoai-([0-9]+(?:\.[0-9]+)*)(?:-([A-Za-z0-9._-]+))?")
 
 
 def latest_release(names):
@@ -16,9 +16,20 @@ def latest_release(names):
         raise ValueError("no numbered RHOAI release directories found")
 
     def key(name):
-        # Keep the existing suffix convention; compare every number as a number.
-        return tuple((1, int(part)) if part.isdigit() else (0, part)
-                     for part in re.split(r"([0-9]+)", name) if part)
+        # Order version components numerically, and rank a bare rhoai-X.Y
+        # directory (a GA corpus) above its own suffixed (-ea.N) early-access
+        # siblings: the plain longest-tuple comparison used previously made
+        # 'rhoai-3.7-ea.1' outrank 'rhoai-3.7', so a GA corpus was shadowed
+        # forever once its early-access corpus existed. Suffix key keeps the
+        # existing convention: compare every number as a number.
+        match = RELEASE.fullmatch(name)
+        numbers = tuple(int(part) for part in match.group(1).split("."))
+        suffix = match.group(2)
+        if suffix is None:
+            return (numbers, 1, ())
+        suffix_key = tuple((1, int(part)) if part.isdigit() else (0, part)
+                           for part in re.split(r"([0-9]+)", suffix) if part)
+        return (numbers, 0, suffix_key)
 
     return max(candidates, key=key)
 
