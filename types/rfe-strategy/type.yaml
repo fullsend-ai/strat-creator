@@ -146,7 +146,7 @@ pipeline:
   rubric:                                               # ADR-0005: the rubric is embedded in this repo — rfe-creator's D3 `repo: self` form
     repo: self
     path: scripts/assess-strat/agent_prompt.md          # export_rubric.py:21 "Source of truth"; the strat-scorer agent reads it
-    rubric_version: "93a3722cbd00076723679e3ec666a6e2fc15038791b69f670245671360d2e5f7"   # sha256 of that file at cc1ba8c (pinned by test; changes with the rubric)
+    rubric_version: "ab2df9952b9169714b45c6ccf1ec26521bafb8fd94a11874c24884e0d5bf982a"   # sha256 of that file at 21c9632 (pinned by test; changes with the rubric)
     export: artifacts/strat-rubric.md                   # export_rubric.py:15
   lock:                                                 # lock_issues.py:43-56 — lock labels written on the SOURCE (RHAIRFE) issue
     label: strat-creator-processing                     # :43 PROCESSING_LABEL (== conventions.labels.processing)

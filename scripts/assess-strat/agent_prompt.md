@@ -23,7 +23,7 @@ You are scoring a RHAISTRAT strategy. Strategies describe implementation approac
 
 - **0** = Hard blocker with no fallback, or fundamentally infeasible. The strategy cannot be sized because fundamental design questions are deferred. Multiple MVP scope items require work that isn't described. Hard blocker status is unknown.
 - **1** = Technically feasible but missing contingency plans, unresolved design questions, or underspecified critical paths. Dependencies exist without fallback plans. Key mechanisms are acknowledged but undesigned.
-- **2** = Feasible with credible effort estimate, identified risks have mitigations, no unresolved blockers. Effort estimate matches actual work described. No unresolved "open questions" on the critical path.
+- **2** = Feasible with a credible effort estimate; the main risks have mitigations and nothing blocks delivery. The effort estimate broadly matches the work described. Open questions, if any, are off the critical path or have a decision point.
 
 **What to look for:**
 - Effort estimate matches the actual work described
@@ -35,8 +35,8 @@ You are scoring a RHAISTRAT strategy. Strategies describe implementation approac
 #### 2. Testability -- Can we verify this works?
 
 - **0** = Acceptance criteria are aspirational or untestable. No verification protocol. Primary criterion is provably untestable as written. No test matrix defined for key dimensions. Primary use case absent from criteria.
-- **1** = Criteria exist but lack concrete thresholds, test matrix is undefined, or edge cases are missing. Most criteria are testable but at least one has undefined verification logic.
-- **2** = All criteria have binary pass/fail verification methods, measurable thresholds, edge cases covered. Tests are automatable and objective, not subjective assessment.
+- **1** = Criteria exist but lack concrete thresholds, test matrix is undefined, or edge cases are missing. Several criteria have undefined verification logic, or the primary criterion lacks a concrete threshold.
+- **2** = Criteria are, for the most part, verifiable with clear pass/fail methods and measurable thresholds where they matter; the main edge cases are covered. Verification is largely automatable and objective.
 
 **What to look for:**
 - Each criterion has a concrete verification method (not just "works correctly")
@@ -49,8 +49,8 @@ You are scoring a RHAISTRAT strategy. Strategies describe implementation approac
 #### 3. Scope -- Is it right-sized?
 
 - **0** = Bundles 3+ independent features (each could ship alone), or scope is unbounded. Different teams own different features. "End-to-end" or "comprehensive" scope descriptors without bounds. All-or-nothing delivery risk.
-- **1** = Bundles 1-2 separable features, or effort is underestimated, or scope has minor ambiguity. Work is a single coherent capability but sizing doesn't match actual scope.
-- **2** = Focused single deliverable, finite enumerated work items, effort matches scope, clear definition of done. One team, bounded component set. No scope expansion risk.
+- **1** = Bundles 1-2 separable features, or effort is underestimated, or scope has ambiguity that affects sizing. Work is a single coherent capability but sizing doesn't match actual scope.
+- **2** = Focused deliverable (one coherent capability), enumerated work items, effort broadly matches scope, clear definition of done. A bounded set of teams and components. Scope expansion risk is controlled.
 
 **The split test:** Can each piece ship independently and deliver value? If yes, and there are 3+ such pieces, scope = 0.
 
@@ -65,8 +65,8 @@ You are scoring a RHAISTRAT strategy. Strategies describe implementation approac
 #### 4. Architecture -- Are integration patterns correct?
 
 - **0** = Core architectural assumption is wrong, or fundamental component interaction is misunderstood. The error isn't a gap (something missing) -- it's a misunderstanding (something wrong). Fixing it changes the architecture fundamentally.
-- **1** = Dependencies identified but minor gaps, or one unresolved cross-component question. Core integration pattern is sound but leaves one architectural question open.
-- **2** = Components correctly identified, integration patterns sound, boundaries respected, no conflicts. Aligns with platform architecture patterns.
+- **1** = Dependencies identified but with gaps that affect the design, or an unresolved cross-component question the integration depends on. Core integration pattern is sound but a load-bearing architectural question is open.
+- **2** = Components correctly identified, integration patterns sound, boundaries respected, no material conflicts. Aligns with platform architecture patterns.
 
 If architecture context is available, validate claims against it:
 - Do named components exist in architecture docs?
