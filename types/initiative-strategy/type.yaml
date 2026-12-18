@@ -141,7 +141,7 @@ pipeline:
   rubric:                                               # rfe-strategy's rubric until an initiative rubric exists — open question
     repo: self
     path: scripts/assess-strat/agent_prompt.md
-    rubric_version: "93a3722cbd00076723679e3ec666a6e2fc15038791b69f670245671360d2e5f7"
+    rubric_version: "ab2df9952b9169714b45c6ccf1ec26521bafb8fd94a11874c24884e0d5bf982a"
     export: artifacts/strat-rubric.md
   lock:                                                 # derived_* apply to a clone only: lock_issues.py lock-strat locks a same-ticket strategy on itself, and validate_result.py expects no auto_created label on it
     label: strat-creator-processing
