@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-RELEASE = re.compile(r"rhoai-[0-9]+(?:\.[0-9]+)*(?:-[A-Za-z0-9._-]+)?")
+RELEASE = re.compile(r"rhoai-([0-9]+(?:\.[0-9]+)*)(?:-([A-Za-z0-9._-]+))?")
 
 
 def latest_release(names):
@@ -16,9 +16,19 @@ def latest_release(names):
         raise ValueError("no numbered RHOAI release directories found")
 
     def key(name):
-        # Keep the existing suffix convention; compare every number as a number.
-        return tuple((1, int(part)) if part.isdigit() else (0, part)
-                     for part in re.split(r"([0-9]+)", name) if part)
+        # Newest version wins, shipped or not. Version components compare as
+        # numbers. At the same version, a bare GA name (rhoai-3.7) outranks its
+        # suffixed early-access siblings (rhoai-3.7-ea.N), whose suffixes
+        # compare with numbers as numbers. The name breaks any remaining tie so
+        # the result never depends on input order.
+        version, suffix = RELEASE.fullmatch(name).groups()
+        numbers = tuple(int(part) for part in version.split("."))
+        if suffix is None:
+            stage = (1,)
+        else:
+            stage = (0, tuple((1, int(part)) if part.isdigit() else (0, part)
+                              for part in re.split(r"([0-9]+)", suffix) if part))
+        return numbers, stage, name
 
     return max(candidates, key=key)
 

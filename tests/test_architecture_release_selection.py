@@ -1,6 +1,7 @@
 """The host and Skill bootstrap must agree on numeric architecture versions."""
 
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -14,12 +15,24 @@ config = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(config)
 
 
-@pytest.mark.parametrize("releases,expected", [
+RELEASE_CASES = [
     (["rhoai-3.9", "rhoai-3.10"], "rhoai-3.10"),
     (["rhoai-3.6-ea.2", "rhoai-3.6-ea.10"], "rhoai-3.6-ea.10"),
-    # Preserve the existing suffix convention; change numeric ordering only.
-    (["rhoai-3.6", "rhoai-3.6-ea.2"], "rhoai-3.6-ea.2"),
-])
+    # A GA corpus outranks its early-access siblings at the same version.
+    (["rhoai-3.6", "rhoai-3.6-ea.2"], "rhoai-3.6"),
+    (["rhoai-3.7", "rhoai-3.7-ea.1", "rhoai-3.7-ea.2"], "rhoai-3.7"),
+    # A newer version wins even when it has only an early-access corpus.
+    (["rhoai-3.6", "rhoai-3.7-ea.1"], "rhoai-3.7-ea.1"),
+]
+
+
+@pytest.mark.parametrize("releases,expected", RELEASE_CASES)
+def test_selection_does_not_depend_on_input_order(releases, expected):
+    for ordering in itertools.permutations(releases):
+        assert config.latest_release(list(ordering)) == expected
+
+
+@pytest.mark.parametrize("releases,expected", RELEASE_CASES)
 @pytest.mark.parametrize("entrypoint", ["ci", "local", "remote"])
 def test_all_fetch_paths_select_the_same_numeric_release(tmp_path, releases, expected, entrypoint):
     repo = tmp_path / "context-source"
