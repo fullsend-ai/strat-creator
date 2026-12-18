@@ -4,6 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import pytest
 from jira_utils import (
     _extract_rfe_keys_from_issues,
     find_processed_rfe_ids,
@@ -266,12 +267,12 @@ class TestExtractRfeKeysFromIssues:
 class TestFindProcessedRfeIds:
 
     def _setup_linked_pair(self, jira, rfe_key, strat_key, labels=None,
-                           status=None):
+                           status=None, resolution=None):
         """Create an RFE and RHAISTRAT issue, link them with Cloners, add labels."""
         jira.create(rfe_key, f"RFE {rfe_key}", f"Description for {rfe_key}")
         jira.create(strat_key, f"Strategy for {rfe_key}",
                      f"Strategy description for {strat_key}",
-                     status=status)
+                     status=status, resolution=resolution)
         jira.request("POST", "/rest/api/3/issueLink", {
             "type": {"name": "Cloners"},
             "inwardIssue": {"key": strat_key},
@@ -399,6 +400,51 @@ class TestFindProcessedRfeIds:
         )
         assert "RHAIRFE-1200" in processed
 
+    def test_no_override_all_closed_with_processing_label(self, jira):
+        """A closed clone left with the lock label, no open clone --
+        stay excluded (expected_create_skip blocks replacement the same way)."""
+        self._setup_linked_pair(jira, "RHAIRFE-1250", "RHAISTRAT-2250",
+                                labels=["strat-creator-processing"],
+                                status="Closed")
+
+        processed = find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+        assert "RHAIRFE-1250" in processed
+
+    def test_no_override_all_closed_with_human_sign_off(self, jira):
+        """A closed clone whose only gate label is human-sign-off, no open
+        clone -- stay excluded (human-sign-off is not a skip label, but
+        expected_create_skip and Path A block replacement)."""
+        self._setup_linked_pair(jira, "RHAIRFE-1260", "RHAISTRAT-2260",
+                                labels=["strat-creator-human-sign-off"],
+                                status="Closed")
+
+        processed = find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+        assert "RHAIRFE-1260" in processed
+
+    def test_override_human_signed_off_closed_with_one_open_replacement(self, jira):
+        """Closed human-signed-off clone beside exactly one open unlabeled
+        clone -- the open clone is the replacement, RFE is not excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1270", "RHAISTRAT-2270",
+                                labels=["strat-creator-human-sign-off"],
+                                status="Closed")
+        self._setup_linked_pair(jira, "RHAIRFE-1270", "RHAISTRAT-2271",
+                                status="New")
+
+        processed = find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+        assert "RHAIRFE-1270" not in processed
+
     def test_no_override_open_clone_has_skip_label(self, jira):
         """Old clone closed, new clone has a skip label -- already
         processed, stay excluded."""
@@ -466,3 +512,141 @@ class TestFindProcessedRfeIds:
             excluded_strat_statuses=self.EXCLUDED_STATUSES,
         )
         assert "RHAIRFE-1600" in processed
+
+    # --- #136: a closed clone that is still linked is an invalidation ---
+
+    PIPELINE = ["strat-creator-auto-created"]  # provenance: the pipeline made the clone
+
+    def _processed(self, jira):
+        return find_processed_rfe_ids(
+            jira.url, "admin", "admin",
+            skip_labels=self.SKIP_LABELS,
+            excluded_strat_statuses=self.EXCLUDED_STATUSES,
+        )
+
+    @pytest.mark.parametrize("status,resolution", [
+        ("Closed", "Obsolete"), ("Resolved", "Won't Do"), ("Closed", None), ("Resolved", None)])
+    def test_closed_linked_clone_alone_does_not_exclude(self, jira, status, resolution):
+        """A PM closes the STRAT without delinking it: the RFE stays batchable
+        so the next create builds a replacement."""
+        self._setup_linked_pair(jira, "RHAIRFE-1700", "RHAISTRAT-2700",
+                                status=status, resolution=resolution, labels=self.PIPELINE)
+        assert "RHAIRFE-1700" not in self._processed(jira)
+
+    def test_several_closed_linked_clones_do_not_exclude(self, jira):
+        self._setup_linked_pair(jira, "RHAIRFE-1710", "RHAISTRAT-2710",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1710", "RHAISTRAT-2711",
+                                status="Resolved", resolution="Won't Do",
+                                labels=["strat-creator-clone-0123456789abcdef"])
+        assert "RHAIRFE-1710" not in self._processed(jira)
+
+    def test_closed_clone_is_not_counted_as_the_open_replacement(self, jira):
+        """Two closed clones and one open unlabeled replacement: the
+        replacement is the only open clone, so the override still applies;
+        one closed clone beside two open ones does not hide the ambiguity."""
+        self._setup_linked_pair(jira, "RHAIRFE-1720", "RHAISTRAT-2720",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1720", "RHAISTRAT-2721",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1720", "RHAISTRAT-2722",
+                                status="New")
+        self._setup_linked_pair(jira, "RHAIRFE-1730", "RHAISTRAT-2730",
+                                status="Closed", resolution="Obsolete",
+                                labels=["strat-creator-needs-attention"])
+        self._setup_linked_pair(jira, "RHAIRFE-1730", "RHAISTRAT-2731",
+                                status="Closed", resolution="Obsolete")
+        processed = self._processed(jira)
+        assert "RHAIRFE-1720" not in processed
+        assert "RHAIRFE-1730" in processed  # the skip label still excludes
+
+    @pytest.mark.parametrize("status", ["In Progress", "Review", "Release Pending"])
+    def test_unresolved_active_clone_still_excludes(self, jira, status):
+        self._setup_linked_pair(jira, "RHAIRFE-1740", "RHAISTRAT-2740",
+                                status=status)
+        self._setup_linked_pair(jira, "RHAIRFE-1750", "RHAISTRAT-2750",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1750", "RHAISTRAT-2751",
+                                status=status)
+        processed = self._processed(jira)
+        assert "RHAIRFE-1740" in processed
+        assert "RHAIRFE-1750" in processed  # live work beside a closed clone
+
+    @pytest.mark.parametrize("label", ["strat-creator-rubric-pass",
+                                       "strat-creator-needs-attention",
+                                       "strat-creator-processing"])
+    def test_skip_labeled_clones_keep_excluding(self, jira, label):
+        self._setup_linked_pair(jira, "RHAIRFE-1760", "RHAISTRAT-2760",
+                                status="Closed", resolution="Obsolete",
+                                labels=[label])
+        self._setup_linked_pair(jira, "RHAIRFE-1770", "RHAISTRAT-2770",
+                                status="New", labels=[label])
+        processed = self._processed(jira)
+        assert "RHAIRFE-1760" in processed
+        assert "RHAIRFE-1770" in processed
+
+    def test_closed_clone_without_provenance_stays_excluded(self, jira):
+        """A legacy or manually created closed STRAT (no auto-created or
+        clone-marker label) keeps excluding its RFE; with provenance it releases.
+        One unmarked closed clone among pipeline ones also keeps the RFE excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1790", "RHAISTRAT-2790",
+                                status="Closed", resolution="Obsolete")
+        self._setup_linked_pair(jira, "RHAIRFE-1791", "RHAISTRAT-2791",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1792", "RHAISTRAT-2792",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1792", "RHAISTRAT-2793",
+                                status="Closed", resolution="Obsolete")
+        processed = self._processed(jira)
+        assert "RHAIRFE-1790" in processed
+        assert "RHAIRFE-1791" not in processed
+        assert "RHAIRFE-1792" in processed
+
+    @pytest.mark.parametrize("status,resolution", [("Release Pending", "Done"), ("In Progress", "Done")])
+    def test_contradictory_clone_does_not_halt_discovery(self, jira, status, resolution, capsys):
+        """Shipped strategies (Release Pending + Done) are the normal production
+        state: discovery completes, the RFE stays excluded and a warning names the clone."""
+        self._setup_linked_pair(jira, "RHAIRFE-1780", "RHAISTRAT-2780",
+                                status=status, resolution=resolution, labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1781", "RHAISTRAT-2781",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        processed = self._processed(jira)
+        assert "RHAIRFE-1780" in processed
+        assert "RHAIRFE-1781" not in processed  # an unrelated closed clone still releases
+        err = capsys.readouterr().err
+        assert "RHAISTRAT-2780" in err and "RHAIRFE-1780" in err
+
+    def test_contradictory_closed_clone_beside_released_one_keeps_rfe_excluded(self, jira):
+        self._setup_linked_pair(jira, "RHAIRFE-1782", "RHAISTRAT-2782",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1782", "RHAISTRAT-2783",
+                                status="Release Pending", resolution="Done", labels=self.PIPELINE)
+        assert "RHAIRFE-1782" in self._processed(jira)
+
+    @pytest.mark.parametrize("status", ["In Progress", "New"])
+    def test_resolution_on_non_terminal_clone_quarantines_its_rfe(self, jira, status, capsys):
+        """A resolution on a non-terminal status contradicts itself: neither live
+        work, an invalidation nor a replacement. Discovery does not raise; the RFE stays excluded."""
+        self._setup_linked_pair(jira, "RHAIRFE-1784", "RHAISTRAT-2784",
+                                status="Closed", resolution="Obsolete", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1784", "RHAISTRAT-2785",
+                                status=status, resolution="Obsolete")
+        assert "RHAIRFE-1784" in self._processed(jira)
+        assert "RHAISTRAT-2785" in capsys.readouterr().err
+
+    def test_contradictory_excluded_status_clone_beside_open_replacement_stays_excluded(self, jira, capsys):
+        """Release Pending + Done is contradictory: its RFE stays excluded even when exactly
+        one unlabeled open clone would otherwise be the ADR-0002 replacement."""
+        self._setup_linked_pair(jira, "RHAIRFE-1786", "RHAISTRAT-2786",
+                                status="Release Pending", resolution="Done", labels=self.PIPELINE)
+        self._setup_linked_pair(jira, "RHAIRFE-1786", "RHAISTRAT-2787", status="New")
+        assert "RHAIRFE-1786" in self._processed(jira)
+        assert "RHAISTRAT-2786" in capsys.readouterr().err
+
+    def test_lone_contradictory_open_clone_quarantines_its_rfe(self, jira, capsys):
+        """An RFE whose only clone is open with a resolution is not yet in processed; it is
+        still held for reconciliation instead of staying batchable."""
+        self._setup_linked_pair(jira, "RHAIRFE-1788", "RHAISTRAT-2788",
+                                status="New", resolution="Obsolete")
+        assert "RHAIRFE-1788" in self._processed(jira)
+        assert "RHAISTRAT-2788" in capsys.readouterr().err

@@ -18,6 +18,57 @@ If `--dry-run` is in `$ARGUMENTS`, skip ALL external writes:
 - For **Path A** (existing STRAT found via Cloners link): Use the real `RHAISTRAT-NNNN` key as filename and `jira_key` — the ticket already exists, we're importing it
 - Print `[DRY RUN] Skipping Jira clone for <RFE key>` for each Path B RFE
 
+## Work-Item Type
+
+The work-item type is `types/<type>/type.yaml`, `<type>` being the `--type` value in `$ARGUMENTS`, default `rfe-strategy`. Read one of its values with:
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/type_registry.py get <type> <dotted.path> --json
+```
+
+If the type's `inputs[0].relation.kind` is `clones` (`rfe-strategy`), skip **Same-Ticket Types** and follow Steps 1–8. If it is `self`, follow **Same-Ticket Types** instead of Steps 1–7, then Step 8.
+
+## Same-Ticket Types
+
+For a type whose `inputs[0].relation.kind` is `self`, the strategy is written for the input ticket itself: nothing is cloned. Each key in `$ARGUMENTS` is such a ticket (`inputs[0].jira.key_prefixes`); if none is given, stop and ask for one. The Path A / Path B bullets of Dry Run Mode do not apply. For each key, written `<KEY>` below:
+
+1. **Fetch** it as Step 1 does: `python3 ${CLAUDE_SKILL_DIR}/scripts/fetch_issue.py <KEY> --fields summary,description,priority,labels,status --markdown`.
+2. **Gate.** Read the settings file the type names in `discovery.settings`, the one `list-rfe-ids.py --jql-default --type <type>` used when it selected the key, and check the ticket against its `jql` settings: its issue type is `issue_type` when that is set; its status is not in `excluded_statuses`; it has a label from `quality_labels` when that list is non-empty; when `required_labels` is non-empty, or `target_version_field` or a non-empty `target_versions` is set, it has one of those labels or, only when the settings file sets `target_version_field` or a non-empty `target_versions`, at least one Target Version (read from the field `target_version_field` names, default `customfield_10855`; no version name is compared). A settings file that sets neither has no version gate: only `required_labels` satisfy release scope, and a Target Version does not substitute for a label. It has no label from `excluded_labels` except the lock label (`pipeline.lock.label`), which the batch job puts on this same ticket before this skill runs. Treat each list as data; do not copy its values into this skill. A ticket that already has the type's `conventions.labels.rubric_pass` or `needs_attention` was processed. Skip a failing or processed key as Step 2a does: append a row with the reason to `artifacts/strat-skipped.md` and print `[SKIPPED] <KEY> — <reason>`.
+3. **Originals.** Run Steps 4 and 4a with `<KEY>` in place of the RFE key.
+4. **Stub.** Write `artifacts/strat-tasks/<KEY>.md`, with and without `--dry-run`: the type's `pipeline.section_ownership[0].heading`, the ticket's description under it VERBATIM, character-for-character, then the Strategy and Staff Engineer / SME Input sections. `push_strategy.py` keeps those two sections in an attachment on the ticket, a new one per push, named by the type's `pipeline.body_overflow.attachment` with `{issue_key}` set to `<KEY>` (written `<attachment>` below). Save the newest one, if any:
+
+```bash
+python3 -c "
+import sys; sys.path.insert(0, '${CLAUDE_SKILL_DIR}/scripts')
+from jira_utils import attachment_sort_key, download_attachment, get_issue, require_env
+s, u, t = require_env()
+atts = [a for a in get_issue(s, u, t, sys.argv[1], fields=['attachment'])['fields'].get('attachment') or []
+        if a.get('filename') == sys.argv[2]]
+if atts:
+    download_attachment(s, u, t, max(atts, key=attachment_sort_key)['content'], sys.argv[3])
+    print('[IMPORT] ' + sys.argv[2])
+" <KEY> <attachment> artifacts/strat-originals/<attachment>
+```
+
+If it printed `[IMPORT]`, write that file's content VERBATIM after the description: it holds the newest Strategy and the Staff Engineer / SME Input an owner may have pushed, which a re-run must keep. Otherwise write the Strategy and Staff Engineer / SME Input template sections exactly as Path B writes them.
+
+5. **Frontmatter.** Read the field names with `python3 ${CLAUDE_SKILL_DIR}/scripts/frontmatter.py schema <type>-task`, then set them; `<source_ref_field>` is the type's `inputs[0].source_ref_field`:
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/frontmatter.py set artifacts/strat-tasks/<KEY>.md \
+    strat_id=<KEY> \
+    title="<summary from Jira>" \
+    <source_ref_field>=<KEY> \
+    jira_key=<KEY> \
+    priority=<priority from Jira> \
+    status=Draft \
+    type=<type>
+```
+
+6. Print `[CREATE] <KEY> — strategy stub for the ticket itself`.
+
+There is no clone (Step 3), no `find_strat_for_rfe.py` lookup (Step 5a), no provenance label (Step 6) and no tickets file (Step 7), and the file never takes a local-prefix name, dry run or not. This section writes nothing to Jira.
+
 ## Step 1: Find RFE Source Data
 
 Check for available RFE sources:
@@ -67,10 +118,10 @@ For each selected RFE, fetch its status and labels from Jira (the `status` and `
 
 **Scope and quality checks**:
 
-1. **Release scope**: The RFE has at least one label from `jql.required_labels` **OR** a Target Version (`customfield_10855`) matching an entry in `jql.target_versions`.
+1. **Release scope**: The RFE has at least one label from `jql.required_labels` **OR**, only when the settings file sets `jql.target_version_field` or a non-empty `jql.target_versions`, at least one Target Version set (the custom field `jql.target_version_field` names, default `customfield_10855`). A settings file that sets neither has no version gate: only `jql.required_labels` satisfy release scope.
 2. **Quality**: If `jql.quality_labels` is non-empty, the RFE has at least one of those labels.
 
-To check Target Version, fetch the `customfield_10855` field from Jira. It is an array of version objects with a `name` property (e.g., `[{"name": "3.6 EA1 RHOAI RELEASE"}]`). Compare those names with `jql.target_versions`. Treat each configured list as data; do not copy its current values into this skill.
+To check Target Version, fetch that field from Jira. It is an array of version objects (e.g., `[{"name": "3.6 EA1 RHOAI RELEASE"}]`); any non-empty array passes. Do not compare version names, and do not copy the configured field id into this skill.
 
 If an RFE fails either configured gate, **skip it** — do not create a strategy stub. Instead, append it to `artifacts/strat-skipped.md`, explaining whether it failed release scope or quality labels.
 
@@ -96,16 +147,17 @@ If **all** selected RFEs are skipped, stop and tell the user all selected RFEs w
 
 For each selected RFE that needs a new STRAT (Path B from Step 5a), clone it into the RHAISTRAT project. This creates a new RHAISTRAT issue with the same summary, description, priority, and labels, and links the two with a Cloners link.
 
-**Try MCP first.** If `mcp__atlassian__*` tools are available, use Jira's clone operation via MCP.
-
-**If MCP is NOT available, use the REST API clone script:**
+**Always use the recoverable clone script for writes.** MCP may still serve reads.
+Do not fall back to an MCP clone, raw POST, or another create path after a write
+error. The script reconciles its atomic clone marker and existing Cloners links;
+a pending write with no visible match requires reconciliation, not another clone.
 
 ```bash
 python3 ${CLAUDE_SKILL_DIR}/scripts/clone_issue.py RHAIRFE-NNNN --target-project RHAISTRAT --issue-type Feature
 ```
 
 The script:
-1. Fetches the source RFE (summary, description as raw ADF, priority, labels, components, fix/affects versions, Target Version `customfield_10855`, parent Outcome)
+1. Fetches the source RFE (summary, description as raw ADF, priority, labels, components, fix/affects versions, Target Version (the field `jql.target_version_field` names, default `customfield_10855`), parent Outcome)
 2. Creates a new Feature issue in the RHAISTRAT project with the same fields
 3. Creates a Cloners link between the source RFE and the new RHAISTRAT
 4. Prints the new RHAISTRAT key to stdout
@@ -164,7 +216,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/find_strat_for_rfe.py RHAIRFE-NNNN --json
 
 **IMPORTANT**: Do NOT manually parse issuelinks to find STRATs. Always use this script — it guarantees only real Cloners links are returned and prevents misattribution.
 
-The script returns a JSON array of RHAISTRAT clones with their status and labels, or `[]` if none exist. Exit code 0 means clones found, 1 means none.
+The script returns a JSON array of RHAISTRAT clones with their status, labels and exact-match pipeline gate state (`gate_label`, `gate_labels_present`), or `[]` if none exist. Exit code 0 means clones found, 1 means none.
 
 **If the script returns `[]` (no clones)**: Go to Path B (create new STRAT).
 
@@ -172,17 +224,41 @@ The script returns a JSON array of RHAISTRAT clones with their status and labels
 
 The STRAT was already cloned from the RFE in Jira. Import its content instead of creating a new stub. Skip Step 3 (Jira clone) for this RFE.
 
-From the script output, filter out any with status **Closed**, **Resolved**, **In Progress**, **Review**, or **Release Pending** — these are already being worked on or completed and must not be touched. STRATs in **Refinement** are NOT excluded — the pipeline should process them to provide early review feedback. If all STRATs are filtered out by status, **skip this RFE** — do NOT fall through to Path B (creating a new clone would duplicate active or completed work). Append to `artifacts/strat-skipped.md` with reason: `existing STRAT(s) in active/completed state: RHAISTRAT-NNNN (status)`. Print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN already in <status>`.
+From the script output, first check the `contradiction` field of every STRAT (the `clone_invalidated` consistency check in `scripts/jira_utils.py`: a resolution on a non-terminal status, or a missing resolution). If **any** STRAT has a non-null `contradiction`, **skip this RFE** (do NOT fall through to Path B), even beside an open replacement — batch discovery quarantines it the same way. Append to `artifacts/strat-skipped.md` with reason `RHAISTRAT-NNNN contradictory clone state: <contradiction>` and print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN has a contradictory state, requires human reconciliation`. Act only on the `contradiction` field; do NOT interpret `status` or resolution yourself.
+
+Then handle any STRAT with status **Closed** or **Resolved**: a person closed it, which invalidates that clone (`clone_invalidated` in `scripts/jira_utils.py`). Do not import, reopen or relink it. Set it aside, then check whether its gate was cleared: if it has a non-null `gate_label`, carries `strat-creator-processing` or carries `strat-creator-human-sign-off`, its gate has not been cleared. Such a STRAT blocks replacement unless **exactly one** open STRAT remains (status other than Closed, Resolved, In Progress, Review or Release Pending) — that open STRAT is the existing replacement, so import it through the steps below instead of skipping (batch discovery treats it the same way). Otherwise **skip this RFE** (do NOT fall through to Path B), append to `artifacts/strat-skipped.md` with reason `RHAISTRAT-NNNN already processed (label: <label>)` and print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN already has <label>`. Likewise, a set-aside STRAT whose `pipeline_made` field is not true (no `strat-creator-auto-created` or `strat-creator-clone-*` label: a legacy or manually created closed STRAT the pipeline never owned) blocks replacement unless exactly one open STRAT remains; otherwise **skip this RFE** (do NOT fall through to Path B), append to `artifacts/strat-skipped.md` with reason `RHAISTRAT-NNNN closed without pipeline provenance` and print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN closed without pipeline provenance`. Act only on the `pipeline_made` field; do NOT interpret the `labels` list yourself. If every STRAT was set aside as closed, none has an uncleared gate and every one has `pipeline_made` true, go to **Path B** and create a replacement clone; `clone_issue.py` does not adopt or relink the closed clone even while it is still linked.
+
+From the remaining STRATs, filter out any with status **In Progress**, **Review**, or **Release Pending** (the active statuses in `excluded_strat_statuses` in the type's settings file) — these are already being worked on and must not be touched. STRATs in **Refinement** are NOT excluded — the pipeline should process them to provide early review feedback. If all remaining STRATs are filtered out by status, **skip this RFE** — do NOT fall through to Path B (creating a new clone would duplicate active work). Append to `artifacts/strat-skipped.md` with reason: `existing STRAT(s) in active/completed state: RHAISTRAT-NNNN (status)`. Print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN already in <status>`.
 
 **Multiple open STRATs**: After filtering, if **more than one** RHAISTRAT remains in early states (e.g., New, Open), **skip this RFE** — multiple open STRATs means ambiguity that requires human resolution. Append to `artifacts/strat-skipped.md` with reason: `multiple open STRATs: RHAISTRAT-NNNN, RHAISTRAT-MMMM`. Print `[SKIP] RHAIRFE-NNNN — multiple open STRATs found, requires human decision`. If exactly one remains, import it.
 
-**Pipeline label gate**: From the script output, check each remaining STRAT candidate's labels. If the STRAT has either `strat-creator-rubric-pass` or `strat-creator-needs-attention`, **skip this RFE** — the STRAT has already been processed by the pipeline:
+**Pipeline label gate**: From the script output, check each remaining STRAT candidate's `gate_label` field. It is computed by an exact match against `strat-creator-rubric-pass` and `strat-creator-needs-attention` (`conventions.labels.rubric_pass` / `needs_attention`) — act only on that field and do NOT interpret the `labels` list yourself. Lookalikes such as `rfe-creator-needs-attention` (inherited from the source RFE) are not gate labels. If `gate_label` is not null, **skip this RFE** — the STRAT has already been processed by the pipeline:
 - Do NOT import the STRAT
-- Append to `artifacts/strat-skipped.md` with reason and run info (same format as Step 2a): `RHAISTRAT-NNNN already processed (label: <label>)`
-- Print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN already has <label>`
+- Append to `artifacts/strat-skipped.md` with reason and run info (same format as Step 2a): `RHAISTRAT-NNNN already processed (label: <gate_label>)`
+- Print `[SKIP] RHAIRFE-NNNN — RHAISTRAT-NNNN already has <gate_label>`
 - Continue to the next RFE
 
 If all STRAT candidates for this RFE are skipped by the label gate, move to the next RFE (do NOT fall through to Path B).
+
+Explicit CI STRAT reprocessing imports the selected existing strategy on the
+host and records create before this Workflow starts. It does not bypass this
+Skill's discovery gates or authorize a replacement clone. Only refine/review
+may use the exact prepared reprocess request to reassess a prior rubric pass.
+
+For a host-prepared run (`tmp/strat-input.json` exists), use the deterministic
+import helper instead of manually executing steps 1–3a below:
+
+```bash
+python3 ${CLAUDE_SKILL_DIR}/scripts/import_strategy.py RHAISTRAT-NNNN --rfe RHAIRFE-NNNN
+```
+
+It verifies the source link, reads the actual Jira description and full strategy
+attachment when overflow is indicated, reconstructs the Business Need, preserves
+staff input and writes a Draft task. Never substitute only the TL;DR stub for
+an attached strategy. Continue at step 4 after it succeeds. Do not overwrite an
+already imported task or bypass an import error with manual content edits.
+
+For standalone use without a prepared host run:
 
 1. Fetch the RHAISTRAT issue from Jira:
 
@@ -234,10 +310,17 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/frontmatter.py set artifacts/strat-tasks/RHA
     source_rfe=RHAIRFE-NNNN \
     jira_key=RHAISTRAT-NNNN \
     priority=<priority from Jira> \
-    status=Draft
+    status=Draft \
+    type=rfe-strategy
 ```
 
 5. Print `[IMPORT] RHAISTRAT-NNNN imported (cloned from RHAIRFE-NNNN)` for each imported STRAT.
+
+For a Workflow import, `strat_pipeline_state.py record-create` restores Refined
+only when the host selected review-only recovery and the imported strategy
+matches its verified earlier push. It does this before scoring or review binds
+the artifact bytes. Do not infer prior refinement from a Jira label alone or
+change task status after a review has been composed.
 
 ### Path B: No Cloners link (no existing STRAT — create new)
 
@@ -277,7 +360,8 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/frontmatter.py set artifacts/strat-tasks/<fi
     source_rfe=<source_rfe_id> \
     jira_key=<RHAISTRAT_key_or_null> \
     priority=<priority> \
-    status=Draft
+    status=Draft \
+    type=rfe-strategy
 ```
 
 Use `jira_key=null` if Jira cloning was not done (dry-run mode).

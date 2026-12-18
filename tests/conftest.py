@@ -123,7 +123,7 @@ def jira(jira_emu):
         def create(key, summary, description, labels=None, components=None,
                    fix_versions=None, affects_versions=None,
                    target_versions=None, issue_type=None, parent_key=None,
-                   status=None):
+                   status=None, resolution=None):
             """Import an issue with a specific key."""
             issue = {
                 "key": key,
@@ -145,6 +145,8 @@ def jira(jira_emu):
                 issue["epic_link"] = parent_key
             if status:
                 issue["status"] = status
+            if resolution:
+                issue["resolution"] = resolution
             _jira_request(jira_emu, "POST", "/api/admin/import",
                           {"issues": [issue]})
             # Target Version isn't part of the import field map; set it via a

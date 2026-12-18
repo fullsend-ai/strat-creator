@@ -10,15 +10,29 @@ Environment variables:
 
 import base64
 import collections
+import hashlib
 import json
 import os
 import re
 import ssl
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
+
+import type_registry  # sibling module: scripts/ is on sys.path wherever jira_utils is
+from strat_side_effects import UncertainWrite, check_owner, digest, perform
+
+# The work-item type whose values this module reads: the default, rfe-strategy (today's only
+# production type). Every _TYPE read below used to
+# be a literal here; tests/test_type_registry_pins.py pins the ones that still are.
+# For now: one module-wide default; build_jql_from_type and find_processed_rfe_ids take another
+# type's descriptor (list-rfe-ids.py --type), the rest follows when a caller needs it.
+_TYPE = type_registry.load().get(type_registry.LEGACY_DEFAULT_TYPE)
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ssl_ctx = ssl.create_default_context()
 try:
@@ -116,7 +130,14 @@ def api_call(server, path, user, token, body=None, method=None):
 
 def api_call_with_retry(server, path, user, token, body=None, method=None,
                         max_retries=3):
-    """Wrap api_call with retry on transient errors."""
+    """Retry reads only; writes must reconcile a possibly committed request.
+
+    POST search is a read. Even a transient write error can arrive after Jira
+    commits, so an HTTP retry must not silently repeat that mutation.
+    """
+    actual_method = method or ("POST" if body is not None else "GET")
+    if actual_method not in ("GET", "HEAD") and path != "/search/jql":
+        return api_call(server, path, user, token, body, method)
     last_error = None
     for attempt in range(max_retries):
         try:
@@ -197,26 +218,72 @@ def query_label_counts(server, user, token, labels):
     return counts
 
 
+DEFAULT_TARGET_VERSION_FIELD = "10855"
+_target_version_field_default = None
+
+
+def target_version_field(jql_cfg=None):
+    """The Jira custom field id (``customfield_<N>``) holding an issue's Target Versions.
+
+    ``jql_cfg`` is a settings file's ``jql`` block; its ``target_version_field`` (a number, the
+    part after ``customfield_``) names the field, default 10855. With no block, the default
+    type's settings file is read (once), which is what the clone, create and freshness code
+    use: they are not tied to one settings file. A missing settings file means the default.
+
+    The field must be a multi-version picker (an array of version objects). Freshness and
+    history protection (``strat_freshness.rfe_fields``, ``strat_history``) read the default
+    type's field only, so a per-type ``target_version_field`` that differs from the default
+    would not be covered by them; both shipped types resolve 10855.
+    """
+    global _target_version_field_default
+    if jql_cfg is None:
+        if _target_version_field_default is None:
+            import yaml
+            try:
+                with open(os.path.join(type_registry.PLUGIN_ROOT, _TYPE.get("discovery.settings"))) as f:
+                    cfg = (yaml.safe_load(f) or {}).get("jql") or {}
+            except OSError:
+                cfg = {}
+            _target_version_field_default = target_version_field(cfg)
+        return _target_version_field_default
+    field = str(jql_cfg.get("target_version_field", DEFAULT_TARGET_VERSION_FIELD)).strip()
+    field = field.removeprefix("customfield_")
+    if not field.isdigit():
+        raise ValueError(f"jql.target_version_field must be a Jira custom field number, got {field!r}")
+    return f"customfield_{field}"
+
+
 def build_jql_from_config(config_path):
     """Build a JQL query string from pipeline-settings.yaml."""
     import yaml
     with open(config_path) as f:
         cfg = yaml.safe_load(f)
     jql_cfg = cfg.get("jql", {})
-    project = jql_cfg.get("project", "RHAIRFE")
+    project = jql_cfg.get("project", _TYPE.get("inputs.0.jira.project"))
+    issue_type = jql_cfg.get("issue_type")  # a project two types share (RHAISTRAT: Features, Initiatives)
     required = jql_cfg.get("required_labels", [])
     target_versions = jql_cfg.get("target_versions", [])
+    version_field = target_version_field(jql_cfg)
     quality = jql_cfg.get("quality_labels", [])
     excluded_labels = jql_cfg.get("excluded_labels", [])
     excluded = jql_cfg.get("excluded_statuses", [])
     order = jql_cfg.get("order_by", "key ASC")
 
     clauses = [f'project = {project}']
+    if issue_type:
+        clauses.append(f'issuetype = "{issue_type}"')
     label_clause = " OR ".join(f'labels = "{label}"' for label in required)
+    # Release scope by Target Version, OR'd with the labels. `target_versions` (a static list) is
+    # the narrowing override: it wins and yields `in (...)`. Otherwise a settings file that names
+    # `target_version_field` accepts any issue with a Target Version set: no version name is ever
+    # quoted, so a Jira rename cannot drop issues. A file without the key has no version clause.
     version_clause = ""
+    cf = version_field.removeprefix("customfield_")
     if target_versions:
         versions_csv = ", ".join(f'"{v}"' for v in target_versions)
-        version_clause = f'cf[10855] in ({versions_csv})'
+        version_clause = f'cf[{cf}] in ({versions_csv})'
+    elif "target_version_field" in jql_cfg:
+        version_clause = f'cf[{cf}] is not EMPTY'
     if label_clause and version_clause:
         clauses.append(f'({label_clause} OR {version_clause})')
     elif label_clause:
@@ -242,49 +309,120 @@ def build_jql_from_config(config_path):
     return jql
 
 
-def _extract_rfe_keys_from_issues(issues):
-    """Extract RHAIRFE keys from Cloners links on a list of RHAISTRAT issues."""
-    rfe_keys = set()
-    for issue in issues:
-        links = issue.get("fields", {}).get("issuelinks", [])
-        for link in links:
-            if link.get("type", {}).get("name") != "Cloners":
-                continue
-            outward = link.get("outwardIssue", {})
-            inward = link.get("inwardIssue", {})
-            rfe_key = None
-            if outward and outward.get("key", "").startswith("RHAIRFE"):
-                rfe_key = outward["key"]
-            elif inward and inward.get("key", "").startswith("RHAIRFE"):
-                rfe_key = inward["key"]
-            if rfe_key:
-                rfe_keys.add(rfe_key)
-    return rfe_keys
+def build_jql_from_type(descriptor=None):
+    """The intake JQL of ``descriptor`` (default rfe-strategy), from the settings file its
+    ``discovery.settings`` names."""
+    d = descriptor or _TYPE
+    return build_jql_from_config(os.path.join(_REPO, d.get("discovery.settings")))
 
 
-def _count_rfe_clones_from_issues(issues):
-    """Count RHAISTRAT clones per RHAIRFE key from Cloners links."""
-    counts = collections.Counter()
+def _linked_input_key(link, desc=None):
+    """The input-side key on one issue link of the descriptor's relation type, else None.
+
+    Both link directions are searched (inputs[0].relation.direction is advisory; the live data
+    has links created from either side). ``desc`` is the work type, default rfe-strategy.
+    """
+    d = desc or _TYPE
+    if link.get("type", {}).get("name") != d.get("inputs.0.relation.link_type"):
+        return None
+    prefix = d.get("inputs.0.jira.key_prefixes.0")
+    for side in ("outwardIssue", "inwardIssue"):
+        key = (link.get(side) or {}).get("key", "")
+        if key.startswith(prefix):
+            return key
+    return None
+
+
+def foreign_issue_types(desc=None):
+    """Issue types other registered types write under this type's key prefix (RHAISTRAT
+    Initiatives beside rfe-strategy's Features): such an issue is never this type's strategy,
+    even when a person links it to an input with Cloners."""
+    d = desc or _TYPE
+    return {o.get("identity.jira.issue_type", None) for o in type_registry.load()
+            if o.name != d.name and d.write_prefix in o.key_prefixes} - {None}
+
+
+def _linked_input_keys(issues, desc=None):
+    foreign = foreign_issue_types(desc)
     for issue in issues:
-        links = issue.get("fields", {}).get("issuelinks", [])
-        for link in links:
-            if link.get("type", {}).get("name") != "Cloners":
-                continue
-            outward = link.get("outwardIssue", {})
-            inward = link.get("inwardIssue", {})
-            rfe_key = None
-            if outward and outward.get("key", "").startswith("RHAIRFE"):
-                rfe_key = outward["key"]
-            elif inward and inward.get("key", "").startswith("RHAIRFE"):
-                rfe_key = inward["key"]
-            if rfe_key:
-                counts[rfe_key] += 1
-    return counts
+        if (issue.get("fields", {}).get("issuetype") or {}).get("name") in foreign:
+            continue
+        for link in issue.get("fields", {}).get("issuelinks", []):
+            key = _linked_input_key(link, desc)
+            if key:
+                yield key
+
+
+def _extract_rfe_keys_from_issues(issues, desc=None):
+    """Input (source) keys linked from a list of this type's issues."""
+    return set(_linked_input_keys(issues, desc))
+
+
+def _count_rfe_clones_from_issues(issues, desc=None):
+    """Count this type's issues per input key, one per relation link."""
+    return collections.Counter(_linked_input_keys(issues, desc))
+
+
+HUMAN_SIGN_OFF_LABEL = "strat-creator-human-sign-off"
+
+
+def _label_names(fields):
+    return {label.get("name", label) if isinstance(label, dict) else label
+            for label in fields.get("labels") or []}
+
+
+PROVENANCE_LABEL = "strat-creator-auto-created"
+CLONE_MARKER_PREFIX = "strat-creator-clone-"
+
+
+def pipeline_made(labels):
+    """True when ``labels`` show the pipeline created the clone (provenance label or clone marker
+    label). The one provenance rule batch discovery, the host's expected create skip and
+    strategy-create Path A all apply."""
+    return any(label == PROVENANCE_LABEL or label.startswith(CLONE_MARKER_PREFIX)
+               for label in _label_names({"labels": labels}))
+
+
+def _pipeline_made(issue):
+    return pipeline_made(issue.get("fields", {}).get("labels"))
+
+
+def _split_invalidated_clones(issues, desc=None, inputs=None):
+    """(live, invalidated, contradictory) by create_clone's own clone_invalidated() predicate.
+
+    Only an issue that links an input (one of ``inputs``, when given) is classified; any
+    other issue stays live. A contradictory clone (resolution on a non-terminal status, or
+    the field missing) is neither live nor invalidated: it is returned, with the input keys it
+    links, as ``(issue, input_keys, message)`` so the caller can quarantine those inputs
+    instead of halting discovery for every ticket.
+    """
+    foreign = foreign_issue_types(desc)
+    live, invalidated, contradictory = [], [], []
+    for issue in issues:
+        fields = issue.get("fields", {})
+        linked = set() if (fields.get("issuetype") or {}).get("name") in foreign else {
+            key for link in fields.get("issuelinks", []) if (key := _linked_input_key(link, desc))}
+        if not linked or (inputs is not None and not linked & inputs):
+            live.append(issue)
+            continue
+        try:
+            invalid = clone_invalidated(issue["key"], fields)
+        except UncertainWrite as error:
+            contradictory.append((issue, linked, str(error)))
+            continue
+        (invalidated if invalid else live).append(issue)
+    return live, invalidated, contradictory
+
+
+def _warn_contradictory(contradictory):
+    for issue, linked, message in contradictory:
+        print(f"WARNING: {message}; RFE {', '.join(sorted(linked))} stays excluded until {issue['key']} is "
+              "reconciled", file=sys.stderr)
 
 
 def find_processed_rfe_ids(server, user, token, skip_labels,
                            excluded_strat_statuses=None,
-                           strat_project="RHAISTRAT"):
+                           strat_project=None, desc=None):
     """Find RHAIRFE IDs that should be excluded from batching.
 
     Excludes RFEs whose RHAISTRAT clones either:
@@ -296,30 +434,91 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
     is un-excluded so the replacement clone can be processed. This
     handles the case where an old clone was closed/rejected and a new
     one was created as a replacement.
+
+    Invalidated: a clone a person closed (create_clone's clone_invalidated:
+    Closed/Resolved, or a resolution) excludes its RFE only while something
+    else does. With no live excluded-status clone, no skip-labeled clone, no
+    human-signed-off clone and no open clone, the RFE is un-excluded so the
+    next create builds a replacement even when the closed clone is still
+    linked. Unresolved active clones (In Progress, Review, Release Pending)
+    still exclude. A contradictory clone (resolution on a non-terminal
+    status, e.g. a shipped Release Pending + Done STRAT) never halts discovery: its
+    RFE stays excluded, even beside an open replacement, and a warning naming the clone
+    goes to stderr. Excluded-status and open clones are both checked.
+
+    The release applies only when every invalidated clone that excludes the RFE was
+    created by the pipeline (the ``strat-creator-auto-created`` label or a
+    ``strat-creator-clone-*`` marker label); legacy or manually created closed STRATs
+    keep excluding their RFE.
+
+    ``desc`` is the work type (default rfe-strategy): ``strat_project`` defaults to its
+    identity.jira.project and its inputs[0].relation is the link walked. A ``self`` relation (the
+    strategy lives on the input ticket) has no link to walk: processed is every input-project issue
+    that carries a skip label, from one search.
+    For now: clones and self only; any other relation is refused before Jira is queried, until
+    that type's "already processed" rule is decided.
     """
+    d = desc or _TYPE
+    if d.get("inputs.0.relation.kind") == "self":
+        # For now: skip labels only, no status clause (excluded_strat_statuses is empty in
+        # config/initiative-settings.yaml); add one when a self type sets statuses.
+        if not skip_labels:
+            return set()
+        label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
+        jql = (f"project = {d.get('inputs.0.jira.project')} AND issuetype = \"{d.get('inputs.0.jira.issue_type')}\""
+               f" AND ({label_clause})")
+        return {issue["key"] for issue in search_issues(server, user, token, jql, fields=["key"])}
+    if d.get("inputs.0.relation.kind") != "clones":
+        raise ValueError(f"{d.name}: the already-processed check follows a clones relation, not "
+                         f"{d.get('inputs.0.relation.kind')!r}; pass --include-processed")
+    strat_project = strat_project or d.get("identity.jira.project")
     processed = set()
+    labeled_rfes, live_rfes, invalidated_rfes, signed_off_rfes = set(), set(), set(), set()
+    unprovenanced_rfes, quarantined_rfes = set(), set()
 
     if skip_labels:
         label_clause = " OR ".join(f'labels = "{label}"' for label in skip_labels)
         jql = f"project = {strat_project} AND ({label_clause})"
         issues = search_issues(server, user, token, jql,
-                               fields=["issuelinks"])
-        processed |= _extract_rfe_keys_from_issues(issues)
+                               fields=["issuelinks", "issuetype"])
+        labeled_rfes = _extract_rfe_keys_from_issues(issues, d)
+        processed |= labeled_rfes
 
     if excluded_strat_statuses:
         status_clause = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         jql = f"project = {strat_project} AND status IN ({status_clause})"
         issues = search_issues(server, user, token, jql,
-                               fields=["issuelinks"])
-        processed |= _extract_rfe_keys_from_issues(issues)
+                               fields=["issuelinks", "issuetype", "status", "resolution", "labels"])
+        live, invalidated, contradictory = _split_invalidated_clones(issues, d)
+        # A contradictory clone (e.g. Release Pending + Done, which shipped strategies really are)
+        # stops only its RFE: it is kept as live work, so the RFE stays excluded as before.
+        _warn_contradictory(contradictory)
+        quarantined_rfes |= {key for _, linked, _ in contradictory for key in linked}
+        live_rfes = _extract_rfe_keys_from_issues(live, d) | quarantined_rfes
+        invalidated_rfes = _extract_rfe_keys_from_issues(invalidated, d)
+        # human-sign-off is not a skip label, but it still gates a closed clone (Path A).
+        signed_off_rfes = _extract_rfe_keys_from_issues(
+            [issue for issue in invalidated
+             if HUMAN_SIGN_OFF_LABEL in _label_names(issue.get("fields", {}))], d)
+        # Only clones the pipeline made are released; a legacy or manual closed STRAT keeps excluding.
+        unprovenanced_rfes = _extract_rfe_keys_from_issues(
+            [issue for issue in invalidated if not _pipeline_made(issue)], d)
+        processed |= live_rfes | invalidated_rfes
 
-    if processed and excluded_strat_statuses:
+    if excluded_strat_statuses:
         sc = ", ".join(f'"{s}"' for s in excluded_strat_statuses)
         open_jql = (f"project = {strat_project} "
                     f"AND status NOT IN ({sc})")
         open_issues = search_issues(server, user, token, open_jql,
-                                    fields=["issuelinks", "labels"])
-        open_counts = _count_rfe_clones_from_issues(open_issues)
+                                    fields=["issuelinks", "labels", "issuetype", "status", "resolution"])
+        # A closed clone is never the open replacement; a resolved open one is contradictory.
+        # Every open clone is classified, not only those of RFEs already in processed, so a lone
+        # contradictory open clone is quarantined too.
+        open_issues, _, contradictory = _split_invalidated_clones(open_issues, d)
+        # A contradictory open clone is not counted, and its RFE stays excluded.
+        _warn_contradictory(contradictory)
+        quarantined_rfes |= {key for _, linked, _ in contradictory for key in linked}
+        open_counts = _count_rfe_clones_from_issues(open_issues, d)
 
         unlabeled_rfes = set()
         if skip_labels:
@@ -332,7 +531,7 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
                 ) & skip_set)
             ]
             unlabeled_rfes = _extract_rfe_keys_from_issues(
-                truly_unlabeled)
+                truly_unlabeled, d)
         else:
             unlabeled_rfes = set(open_counts)
 
@@ -340,7 +539,17 @@ def find_processed_rfe_ids(server, user, token, skip_labels,
             if open_counts.get(rfe_key) == 1 and rfe_key in processed:
                 processed.discard(rfe_key)
 
-    return processed
+        # Every excluding clone was invalidated by a person and nothing is open: the next
+        # create builds the replacement (create_clone neither adopts nor relinks the old one).
+        # The pipeline must have made every such clone: Jira holds legacy closed STRATs this
+        # pipeline never owned, and creating a replacement for them is hard to undo.
+        released = invalidated_rfes - live_rfes - labeled_rfes - signed_off_rfes - unprovenanced_rfes
+        for rfe_key in released:
+            if not open_counts.get(rfe_key):
+                processed.discard(rfe_key)
+
+    # After every replacement override: a contradictory clone from either search keeps its RFE excluded.
+    return processed | quarantined_rfes
 
 
 def get_project_versions(server, user, token, project_key):
@@ -355,6 +564,22 @@ def get_issue(server, user, token, key, fields=None):
     if fields:
         path += f"?fields={','.join(fields)}"
     return api_call_with_retry(server, path, user, token)
+
+
+def issue_type_name(key, get=None):
+    """The Jira issue type of ``key``, None without Jira credentials: ``TypeRegistry.detect(key,
+    issue_type=...)`` settles a key prefix two types share with it (RHAISTRAT: Features and
+    Initiatives). ``get`` is the caller's ``get_issue``."""
+    server, user, token = require_env()
+    if not all([server, user, token]):
+        return None
+    fields = (get or get_issue)(server, user, token, key, fields=["issuetype"]).get("fields") or {}
+    return (fields.get("issuetype") or {}).get("name")
+
+
+def myself(server, user, token):
+    """The Jira account these credentials authenticate as (/myself)."""
+    return make_request(f"{server.rstrip('/')}/rest/api/2/myself", user, token)
 
 
 def get_comments(server, user, token, issue_key):
@@ -372,11 +597,160 @@ def get_comments(server, user, token, issue_key):
     return comments
 
 
+def canonical_adf(value):
+    """Ignore server-generated IDs/defaults, retaining content and meaningful attrs.
+
+    Links, heading levels, code languages, marks and nondefault table spans are
+    part of identity. Plain-text equality would silently lose those distinctions.
+    """
+    if isinstance(value, list):
+        items = [canonical_adf(item) for item in value]
+        # Jira strips empty text nodes on storage (an empty table cell is
+        # written as a paragraph with a lone empty text node and comes back
+        # as a paragraph with no content); drop them so a landed write still
+        # verifies instead of raising UncertainWrite on every push.
+        items = [item for item in items
+                 if not (isinstance(item, dict) and item.get("type") == "text"
+                         and item.get("text") == "")]
+        merged = []
+        for item in items:
+            if (merged and isinstance(item, dict) and item.get("type") == "text"
+                    and isinstance(merged[-1], dict) and merged[-1].get("type") == "text"
+                    and {k: v for k, v in item.items() if k != "text"}
+                    == {k: v for k, v in merged[-1].items() if k != "text"}):
+                merged[-1] = {**merged[-1], "text": merged[-1].get("text", "") + item.get("text", "")}
+            else:
+                merged.append(item)
+        return merged
+    if not isinstance(value, dict):
+        return value
+    result = {k: canonical_adf(v) for k, v in value.items() if k != "localId"}
+    defaults = {"table": {"layout": "default", "isNumberColumnEnabled": False},
+                "tableCell": {"colspan": 1, "rowspan": 1, "colwidth": None},
+                "tableHeader": {"colspan": 1, "rowspan": 1, "colwidth": None}}
+    if "attrs" in result:
+        result["attrs"] = {k: v for k, v in result["attrs"].items()
+                           if k not in defaults.get(value.get("type"), {})
+                           or v != defaults[value["type"]][k]}
+    for field in ("attrs", "marks", "content"):
+        if result.get(field) in ({}, []):
+            result.pop(field, None)
+    if result.get("type") == "doc" and result.get("version", 1) == 1:
+        result.pop("version", None)
+    if "marks" in result:
+        result["marks"] = sorted(result["marks"], key=lambda mark: json.dumps(mark, sort_keys=True))
+    return result
+
+
+def same_jira_value(current, expected):
+    if isinstance(expected, dict) and expected.get("type") == "doc":
+        return canonical_adf(current) == canonical_adf(expected)
+    return current == expected
+
+
+def find_matching_comment(server, user, token, issue_key, body_adf):
+    """Read back one exact comment, without posting or adopting duplicates."""
+    matches = [c for c in get_comments(server, user, token, issue_key) if same_jira_value(c.get("body"), body_adf)]
+    if len(matches) > 1:
+        raise RuntimeError("duplicate matching review comments require reconciliation")
+    return matches[0] if matches else None
+
+
 def add_comment(server, user, token, issue_key, body_adf):
-    """POST a comment with ADF body."""
+    """Post once per exact body, reconciling visible comments before retry."""
     path = f"/issue/{issue_key}/comment"
-    return api_call_with_retry(server, path, user, token,
-                               body={"body": body_adf})
+    def read():
+        return find_matching_comment(server, user, token, issue_key, body_adf)
+    return perform(server, "comment", issue_key, body_adf, read,
+                   lambda: api_call(server, path, user, token, body={"body": body_adf}),
+                   lambda data: check_owner(server, user, token, issue_key, data), slot="review-summary")
+
+
+CLONE_TERMINAL_STATUSES = frozenset({"Closed", "Resolved"})
+
+
+def clone_invalidated(key, found):
+    """True when a human closed this clone candidate; raise when its state contradicts itself.
+
+    Fails closed when the live GET lacks resolution or status: absent is not unresolved.
+    """
+    if "resolution" not in found or not isinstance(found.get("status"), dict):
+        raise UncertainWrite(f"clone candidate {key}: Jira response lacks resolution or status; reconcile")
+    resolved = bool(found["resolution"])
+    terminal = found["status"].get("name") in CLONE_TERMINAL_STATUSES
+    if resolved and not terminal:
+        raise UncertainWrite(f"clone candidate {key}: resolution set but status {found['status'].get('name')!r} "
+                             "is not terminal; reconcile")
+    return resolved or terminal
+
+
+def create_clone(server, user, token, source_key, **fields):
+    """Create with an atomic searchable marker; recover even before linking.
+
+    A missing search result after pending intent is uncertain, not permission
+    to create again. Both marker and Cloners links must resolve uniquely.
+
+    Invalidation is a policy of this deployment's configuration, not a Jira
+    workflow fact: a candidate in a terminal status (Closed, Resolved; the
+    terminal subset of excluded_strat_statuses in config/pipeline-settings.yaml)
+    or with a resolution is a human invalidation, not a lost write.
+    create_issue never sets either, so crash recovery only needs an open,
+    unresolved clone. An invalidated candidate is neither adopted nor relinked;
+    the next create builds a replacement, which later retries resolve to
+    uniquely. Active statuses (In Progress, Review, Release Pending) do not
+    invalidate. A resolution on a non-terminal status (e.g. a reopen that kept
+    its resolution) is contradictory and stops for reconciliation, as does a
+    response without the resolution or status field.
+    """
+    marker = "strat-creator-clone-" + digest({"server": server.rstrip("/"), "source": source_key,
+                                           "project": fields["project"]})[:32]
+    fields = dict(fields)
+    fields["labels"] = sorted(set(fields.get("labels", [])) | {marker})
+    foreign = foreign_issue_types()
+    closed = {}  # the last read's invalidated candidates, to name one in a reconcile stop
+
+    def read():
+        closed.clear()
+        linked = get_issue(server, user, token, source_key, fields=["issuelinks"])["fields"].get("issuelinks", [])
+        keys = {link.get(side, {}).get("key", "") for link in linked
+                if link.get("type", {}).get("name") == "Cloners" for side in ("inwardIssue", "outwardIssue")
+                if link.get(side, {}).get("key", "").startswith(fields["project"] + "-")}
+        # The search index can lag a write, so it only supplies keys; every candidate's
+        # type, status and resolution come from a live GET.
+        issues = search_issues(server, user, token, f'project = "{fields["project"]}" AND labels = "{marker}"')
+        searched = {issue["key"] for issue in issues} - keys
+        keys |= searched
+        candidates = {}
+        for key in keys:
+            try:
+                candidates[key] = get_issue(server, user, token, key,
+                                            fields=["issuetype", "resolution", "status"])["fields"]
+            except urllib.error.HTTPError as error:
+                # A deleted issue can still be in a stale search index; it is no clone.
+                if error.code == 404 and key in searched:
+                    continue
+                raise
+        # A candidate of another type's issue type (an Initiative) is never this clone.
+        candidates = {key: found for key, found in candidates.items()
+                      if (found.get("issuetype") or {}).get("name") not in foreign}
+        closed.update((key, found) for key, found in candidates.items() if clone_invalidated(key, found))
+        keys = set(candidates) - set(closed)
+        if len(keys) > 1:
+            raise RuntimeError("multiple clone candidates require reconciliation")
+        return next(iter(keys)) if keys else None
+    try:
+        return perform(server, "clone", source_key, fields, read,
+                       lambda: create_issue(server, user, token, **fields),
+                       lambda data: check_owner(server, user, token, source_key, data), slot=fields["project"])
+    except UncertainWrite as error:
+        previous = error.previous
+        if previous not in closed:
+            raise
+        # Same stop, but the write is visible: a person closed this run's verified clone.
+        state = f"status {closed[previous]['status'].get('name')!r}, resolution " + repr(
+            (closed[previous]["resolution"] or {}).get("name"))
+        raise UncertainWrite(f"clone {source_key}: previously verified clone {previous} was closed by a "
+                             f"human ({state}); reconcile before repeating", previous=previous) from error
 
 
 def create_issue(server, user, token, project, issue_type, summary,
@@ -405,7 +779,7 @@ def create_issue(server, user, token, project, issue_type, summary,
     if target_versions:
         # Accept version references as dicts ({"id": ...} / {"name": ...}) or
         # plain name strings.
-        body["fields"]["customfield_10855"] = [
+        body["fields"][target_version_field()] = [
             v if isinstance(v, dict) else {"name": v} for v in target_versions]
     if parent_key:
         body["fields"]["parent"] = {"key": parent_key}
@@ -415,21 +789,12 @@ def create_issue(server, user, token, project, issue_type, summary,
 
 def update_issue(server, user, token, issue_key, summary, description_adf):
     """PUT to update an existing issue's summary and description."""
-    body = {
-        "fields": {
-            "summary": summary,
-            "description": description_adf,
-        }
-    }
-    path = f"/issue/{issue_key}"
-    api_call_with_retry(server, path, user, token, body=body, method="PUT")
+    set_fields_verified(server, user, token, issue_key, {"summary": summary, "description": description_adf})
 
 
 def update_summary(server, user, token, issue_key, summary):
     """PUT to update only an issue's summary field."""
-    body = {"fields": {"summary": summary}}
-    path = f"/issue/{issue_key}"
-    api_call_with_retry(server, path, user, token, body=body, method="PUT")
+    set_fields_verified(server, user, token, issue_key, {"summary": summary})
 
 
 def add_labels(server, user, token, issue_key, labels):
@@ -440,7 +805,7 @@ def add_labels(server, user, token, issue_key, labels):
         }
     }
     path = f"/issue/{issue_key}"
-    api_call_with_retry(server, path, user, token, body=body, method="PUT")
+    _label_write(server, user, token, issue_key, labels, body, path, adding=True)
 
 
 def remove_labels(server, user, token, issue_key, labels):
@@ -451,7 +816,27 @@ def remove_labels(server, user, token, issue_key, labels):
         }
     }
     path = f"/issue/{issue_key}"
-    api_call_with_retry(server, path, user, token, body=body, method="PUT")
+    _label_write(server, user, token, issue_key, labels, body, path, adding=False)
+
+
+def _label_write(server, user, token, key, labels, body, path, adding):
+    def read():
+        current = set(get_issue(server, user, token, key, fields=["labels"])["fields"].get("labels", []))
+        done = set(labels) <= current if adding else not set(labels) & current
+        return True if done else None
+    perform(server, "add-labels" if adding else "remove-labels", key, sorted(labels), read,
+            lambda: api_call(server, path, user, token, body=body, method="PUT"),
+            lambda data: check_owner(server, user, token, key, data))
+
+
+def set_fields_verified(server, user, token, key, fields):
+    """Reconcile field replacement, halting if a pending write was overwritten."""
+    def read():
+        current = get_issue(server, user, token, key, fields=list(fields))["fields"]
+        return True if all(same_jira_value(current.get(k), v) for k, v in fields.items()) else None
+    return perform(server, "fields", key, fields, read,
+                   lambda: api_call(server, f"/issue/{key}", user, token, body={"fields": fields}, method="PUT"),
+                   lambda data: check_owner(server, user, token, key, data))
 
 
 def create_issue_link(server, user, token, type_name, inward_key, outward_key):
@@ -461,12 +846,23 @@ def create_issue_link(server, user, token, type_name, inward_key, outward_key):
         "inwardIssue": {"key": inward_key},
         "outwardIssue": {"key": outward_key},
     }
-    api_call_with_retry(server, "/issueLink", user, token, body=body)
+    def read():
+        links = get_issue(server, user, token, inward_key, fields=["issuelinks"])["fields"].get("issuelinks", [])
+        matches = [x for x in links if x.get("type", {}).get("name") == type_name
+                   and x.get("outwardIssue", {}).get("key") == outward_key]
+        if len(matches) > 1:
+            raise RuntimeError("duplicate matching links require reconciliation")
+        return True if matches else None
+    # Cloners is created before the target has a source link; check the RFE.
+    target = outward_key if outward_key.startswith("RHAIRFE-") else inward_key
+    perform(server, "link", inward_key, body, read,
+            lambda: api_call(server, "/issueLink", user, token, body=body),
+            lambda data: check_owner(server, user, token, target, data))
 
 
 def add_attachment(server, user, token, issue_key, filepath, filename=None,
                    max_retries=3):
-    """POST /rest/api/3/issue/{key}/attachments — upload a file."""
+    """Reconcile newest named bytes; append revisions without blindly retrying POST."""
     import mimetypes
     if filename is None:
         filename = os.path.basename(filepath)
@@ -488,42 +884,66 @@ def add_attachment(server, user, token, issue_key, filepath, filename=None,
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "X-Atlassian-Token": "no-check",
     }
-    last_error = None
-    for attempt in range(max_retries):
-        try:
-            req = urllib.request.Request(url, data=body, headers=headers,
-                                        method="POST")
-            with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            if e.code in (429, 502, 503, 504):
-                wait = max(int(e.headers.get("Retry-After", 1)), 4 ** attempt)
-                print(f"  HTTP {e.code}, retrying in {wait}s...",
-                      file=sys.stderr)
-                time.sleep(wait)
-                last_error = e
-                continue
-            raise
-        except urllib.error.URLError as e:
-            wait = 4 ** attempt
-            print(f"  Network error: {e.reason}, retrying in {wait}s...",
-                  file=sys.stderr)
-            time.sleep(wait)
-            last_error = e
-    raise last_error
+    def read():
+        return find_matching_attachments(server, user, token, issue_key, filename, file_data)
+    def write():
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as resp:
+            return json.loads(resp.read())
+    return perform(server, "attachment", issue_key,
+                   {"filename": filename, "sha256": hashlib.sha256(file_data).hexdigest()}, read, write,
+                   lambda data: check_owner(server, user, token, issue_key, data), slot=filename)
+
+
+def find_matching_attachments(server, user, token, issue_key, filename, file_data):
+    """Match the newest named attachment readers use, never an obsolete copy."""
+    attachments = get_issue(server, user, token, issue_key, fields=["attachment"])["fields"].get("attachment", [])
+    candidates = [attachment for attachment in attachments if attachment.get("filename") == filename]
+    if not candidates:
+        return None
+    latest = max(candidates, key=attachment_sort_key)
+    with tempfile.TemporaryDirectory() as temporary:
+        local = os.path.join(temporary, "attachment")
+        download_attachment(server, user, token, latest["content"], local)
+        with open(local, "rb") as stream:
+            return [latest] if stream.read() == file_data else None
+
+
+def _attachment_origin(url):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("attachment URL must use HTTP(S) without embedded credentials")
+    return parsed.scheme, parsed.hostname.lower(), parsed.port or (443 if parsed.scheme == "https" else 80)
 
 
 def download_attachment(server, user, token, content_url, dest_path):
-    """Download a Jira attachment by its content URL."""
+    """Follow attachment redirects without sending Jira credentials off-origin."""
+    jira_origin = _attachment_origin(server)
     credentials = base64.b64encode(f"{user}:{token}".encode()).decode()
-    headers = {
-        "Authorization": f"Basic {credentials}",
-        "Accept": "*/*",
-    }
-    req = urllib.request.Request(content_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120, context=ssl_ctx) as resp:
-        with open(dest_path, "wb") as f:
-            f.write(resp.read())
+    url, require_https = content_url, jira_origin[0] == "https"
+    for redirects in range(_MAX_REDIRECTS + 1):
+        origin = _attachment_origin(url)
+        if require_https and origin[0] != "https":
+            raise ValueError("attachment download cannot downgrade HTTPS")
+        require_https = require_https or origin[0] == "https"
+        headers = {"Accept": "*/*"}
+        if origin == jira_origin:
+            headers["Authorization"] = f"Basic {credentials}"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with _redirect_opener.open(req, timeout=120) as response:
+                body = response.read()
+            with open(dest_path, "wb") as stream:
+                stream.write(body)
+            return
+        except urllib.error.HTTPError as error:
+            if error.code not in (301, 302, 303, 307, 308) or not error.headers.get("Location"):
+                raise
+            location = error.headers["Location"]
+            error.close()
+            if redirects == _MAX_REDIRECTS:
+                raise RuntimeError("too many attachment redirects") from None
+            url = urllib.parse.urljoin(url, location)
 
 
 def attachment_sort_key(attachment):
@@ -1022,12 +1442,29 @@ def adf_to_markdown(node, list_depth=0):
 
 # ─── Content Processing ──────────────────────────────────────────────────────
 
+def _bare(pattern):
+    """'^(A|B)$' or '^A$' -> 'A|B' / 'A': the alternatives without anchors or group parens."""
+    return pattern.strip("^$()")
+
+
+# A title heading keyed by an input id or one of this type's ids: the input's id grammar
+# (schema.task.extra_fields.source_rfe), then this type's local and tracker grammars.
+_TITLE_KEY_RE = re.compile(
+    r"^#\s+("
+    + _bare(_TYPE.get(f"schema.task.extra_fields.{_TYPE.get('inputs.0.source_ref_field')}.pattern"))
+    + "|" + _bare(_TYPE.local_id_pattern)
+    + "|" + _TYPE.write_prefix + r"\d+"
+    + "):"
+)
+
+
 def strip_metadata(markdown):
     """Remove artifact metadata and revision notes from RFE markdown.
 
     Strips content that should not be pushed to Jira:
     - YAML frontmatter (--- delimited block at start of file)
-    - Title headings (# RFE-NNN: / # RHAIRFE-NNN: / # STRAT-NNN: / # RHAISTRAT-NNN:)
+    - Title headings keyed by an input or strategy id (`# RHAIRFE-NNN:`, `# RHAISTRAT-NNN:`,
+      the local forms) — see _TITLE_KEY_RE
       — title is in frontmatter and Jira's summary field
     - Legacy inline metadata lines (now in frontmatter):
       **Jira Key**, **Size**, **Split from**, **Priority**, **Source RFE**
@@ -1051,8 +1488,7 @@ def strip_metadata(markdown):
 
     for line in lines:
         # Skip title heading — duplicates Summary
-        if re.match(r'^#\s+(RFE-\d+|RHAIRFE-\d+|STRAT-\d+|RHAISTRAT-\d+):',
-                    line):
+        if _TITLE_KEY_RE.match(line):
             continue
 
         # Skip metadata lines (legacy inline format, now in frontmatter)
