@@ -10,6 +10,7 @@ description: >
   agent judge that consults the real arch docs. Fully hermetic: --dry-run, no live Jira.
 
 execution:
+  symlinks: [types]          # type_registry.py needs the descriptors alongside the harness's scripts/
   mode: case                 # one case = one RFE (repeated-measures unit for eval-anova)
   # The prod create->refine->review pipeline as native steps. create is mechanical
   # (stage strategy-create's verbatim stub) and runs as a before_each hook, not a
@@ -20,10 +21,10 @@ execution:
   steps:
     - id: refine
       skill: strategy-refine
-      arguments: "{{ input.strat_id }} --dry-run --architecture-context .context/architecture-context"
+      arguments: "{{ input.strat_id }} --dry-run --architecture-context .context/architecture-snapshot"
     - id: review
       skill: strategy-review
-      arguments: "{{ input.strat_id }} --dry-run --architecture-context .context/architecture-context"
+      arguments: "{{ input.strat_id }} --dry-run --architecture-context .context/architecture-snapshot"
 
 runner:
   type: claude-code          # native runner (the harness owns staging/execution/collection)
@@ -93,16 +94,23 @@ traces:
   metrics: true      # the harness captures per-step cost/tokens in run_result.json (summed per case)
 
 hooks:
+  # Staging needs neither the host judges' credential file nor Actions OIDC.
   # Stage read-only assets once per run: assess-strat (rubric + scorer agent) and
   # architecture-context (RHOAI docs) into eval/.assets. Idempotent.
   before_all:
-    - command: 'bash "$AGENT_EVAL_PROJECT_ROOT/eval/scripts/stage-assets.sh"'
+    - command: >-
+        env -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_GHA_CREDS_PATH -u CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE
+        -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL
+        bash "$AGENT_EVAL_PROJECT_ROOT/eval/scripts/stage-assets.sh"
       timeout: 900
   # Per case: rebuild the hermetic project tree in the case workspace (real
   # .claude/skills + .context so skill bootstrap can't write into the repo) and
   # stage strategy-create's stub (the create->refine handoff).
   before_each:
-    - command: 'bash "$AGENT_EVAL_PROJECT_ROOT/eval/scripts/stage-case.sh"'
+    - command: >-
+        env -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_GHA_CREDS_PATH -u CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE
+        -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL
+        bash "$AGENT_EVAL_PROJECT_ROOT/eval/scripts/stage-case.sh"
       timeout: 300
 
 judges:

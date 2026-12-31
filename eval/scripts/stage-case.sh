@@ -65,8 +65,9 @@ mkdir -p .claude/agents
   log "FATAL: architecture-context missing under $ASSETS (run eval/scripts/stage-assets.sh)"; exit 1; }
 [ -d "$ASSETS/assess-strat" ] || {
   log "FATAL: assess-strat missing under $ASSETS (run eval/scripts/stage-assets.sh)"; exit 1; }
-# architecture-context: symlink the shared read-only copy (cheap; skills read it).
-ln -sfn "$ARCH_CTX" .context/architecture-context
+# Nested host links under .context do not survive sandbox upload. Give the
+# fetch helper a local source distinct from the destination it replaces.
+cp -R "$ARCH_CTX" .context/architecture-snapshot
 # assess-strat: real copy — the review skill's bootstrap runs offline and writes here.
 cp -R "$ASSETS/assess-strat" .context/assess-strat
 

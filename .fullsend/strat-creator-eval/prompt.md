@@ -18,8 +18,10 @@ start the other step. Do not change the model settings or score your own run.
 Leave the result in the skill's usual location in the target repository:
 
 - `/strategy-refine` updates `artifacts/strat-tasks/<id>.md` in place.
-- `/strategy-review` writes `artifacts/strat-reviews/<id>-review.md`.
-  A recommendation to revise or reject is a valid review.
+- `/strategy-review` must compose and verify all four specialist reports.
+  Leave `artifacts/strat-reviews/<id>-review.md` and its provenance files in
+  place. A score-only draft is incomplete. A recommendation to revise or
+  reject is a valid review.
 
 Report which file the skill produced or why it failed. Never fabricate a
 missing artifact.

@@ -48,15 +48,26 @@ the model and subagent model from the selected suite. The judge stays on
 the host. Both `eval/strat-refine.yaml` and `eval/strat-refine-initiative.yaml`
 use this agent. Each needs a matching dataset.
 
-The post-script copies the refined strategy back to the case workspace so
-the review sandbox can read it. It returns the review to the same workspace
+The harness materializes `scripts/` and the suite's `types/` in the case.
+Each skill bootstraps its architecture docs from a separate local snapshot.
+The pipeline plugin captures the four specialist reports inside the sandbox.
+The post-script returns the refined strategy to the case workspace for review,
+then checks the review against the composer's provenance before returning it
 for scoring. The sandbox uses Fullsend's built-in Vertex provider and has no
 Jira credentials, Jira network policy, or production publication hooks.
 
+**Dispatch only trusted revisions.** The public runner loads the suite's
+staging hooks and the agent's `post_script` from the evaluated checkout.
+Both run on the host. They do not need the judges' Google credentials, so
+the suite removes the credential file variables and Actions OIDC from staging,
+and the agent clears the file variables for the collector. A PR can change
+that configuration. Before accepting untrusted PRs, the caller must supply
+the suite, hooks and Fullsend configuration (including the collector) from
+a trusted checkout and isolate PR code in the sandbox.
+
 After the fleet registration sync, check the evaluated revision with
 `fullsend lint strat-creator-eval --fullsend-dir .fullsend --forge github --offline`.
-Use the public runner's `--validate-only` mode before a paid run. Dispatch
-only trusted revisions because the suite's staging hooks run on the host.
+Use the public runner's `--validate-only` mode before a paid run.
 
 ## How a run works
 

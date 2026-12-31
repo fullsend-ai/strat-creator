@@ -2,11 +2,31 @@
 """Return the current skill's artifact to the case workspace between sandboxes."""
 
 import filecmp
+import hashlib
+import json
 import os
 import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def check_composition(source, staged, artifact, key):
+    # apply_scores.py creates the review before the specialists finish. Only
+    # the composer emits provenance. Treat it as data, never as paths to open.
+    path = source.with_name(f"{key}-review-provenance.json")
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"Missing or unsafe review provenance for {key}")
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise SystemExit(f"Invalid review provenance for {key}") from error
+    expected = {"path": artifact.as_posix(), "sha256": hashlib.sha256(staged.read_bytes()).hexdigest()}
+    if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
+            or manifest.get("policy") != "numeric-only-v1" or manifest.get("key") != key
+            or manifest.get("review") != expected or not isinstance(manifest.get("reports"), dict)
+            or set(manifest["reports"]) != {"feasibility", "testability", "scope", "architecture"}):
+        raise SystemExit(f"Incomplete or mismatched review provenance for {key}")
 
 
 def main():
@@ -40,6 +60,8 @@ def main():
     with TemporaryDirectory(dir=target.parent) as tmp:
         staged = Path(tmp) / target.name
         shutil.copyfile(source, staged)
+        if skill == "/strategy-review":
+            check_composition(source, staged, artifact, key)
         staged.replace(target)
 
 
