@@ -1,0 +1,32 @@
+---
+# The eval harness stages the case and supplies the skill and models per step.
+# Use the pipeline plugin for review capture, without production host hooks.
+agent: strat-creator-eval/prompt.md
+description: Run one dry-run strategy refinement or review on a staged eval case.
+role: strat-creator-eval
+slug: fullsend-ai-strat-creator
+image: ghcr.io/fullsend-ai/fullsend-sandbox@sha256:2fc886b02c280ccf11f317662d182a56cefa6f9299ca9cbd54e780fced743ca7
+policy: strat-creator-eval/policy.yaml
+plugins:
+  - plugins/strat-pipeline
+providers:
+  - vertex-ai
+security:
+  fail_mode: closed
+
+# Leave time for sandbox setup and artifact collection within the 45-minute step.
+timeout_minutes: 40
+post_script: strat-creator-eval/collect.py
+env:
+  sandbox:
+    FULLSEND_TASK: "${FULLSEND_TASK}"
+    CLAUDE_CODE_SUBAGENT_MODEL: "${AGENT_EVAL_SUBAGENT_MODEL}"
+    CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1"
+    DISABLE_AUTOUPDATER: "1"
+  runner:
+    FULLSEND_TASK: "${FULLSEND_TASK}"
+    # Fullsend filters Actions OIDC from post-scripts. Also clear the host
+    # judges' credential file aliases for the Markdown collector.
+    GOOGLE_APPLICATION_CREDENTIALS: ""
+    GOOGLE_GHA_CREDS_PATH: ""
+    CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ""
