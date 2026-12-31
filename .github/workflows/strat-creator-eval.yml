@@ -14,7 +14,7 @@
 # in a second place and keeping them in sync.
 #
 # The GitLab pipeline clones this repo at the PR head SHA and runs
-# eval/eval.yaml (the create → refine → review pipeline eval) inside an
+# eval/strat-refine.yaml (the create → refine → review pipeline eval) inside an
 # OpenShell sandbox, then posts eval results back to the PR as a comment.
 # That comment is posted with a GitHub App whose credentials live only on the
 # GitLab side and never enter the OpenShell sandbox, so no token for writing
@@ -46,6 +46,7 @@ jobs:
   trigger-eval:
     name: Trigger GitLab eval pipeline
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Fetch PR details
         id: pr
@@ -58,9 +59,19 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr_number }}
         run: |
-          PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
-          echo "sha=$(echo "$PR_JSON" | jq -r '.head.sha')" >> "$GITHUB_OUTPUT"
-          echo "ref=$(echo "$PR_JSON" | jq -r '.head.ref')" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}")
+          if ! sha=$(jq -er '.head.sha | strings | select(test("\\A[0-9a-fA-F]{40}\\z"))' <<< "$pr_json"); then
+            echo "::error::Could not resolve a valid PR head SHA. Skipping the GitLab trigger."
+            exit 1
+          fi
+          ref=$(jq -r '.head.ref // empty' <<< "$pr_json")
+          if [[ -z "$ref" || "$ref" == *$'\n'* || "$ref" == *$'\r'* ]]; then
+            echo "::error::Could not resolve the PR head branch."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Trigger strat-creator-eval on GitLab
         env:
@@ -72,7 +83,13 @@ jobs:
           REPO: ${{ github.repository }}
           QUICK_MODE: ${{ inputs.quick_mode }}
         run: |
-          curl --fail-with-body \
+          set -euo pipefail
+          response_file=$(mktemp)
+          trap 'rm -f "$response_file"' EXIT
+
+          curl --fail-with-body --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 60 \
             --request POST \
             --form-string "token=${GITLAB_TRIGGER_TOKEN}" \
             --form-string "ref=main" \
@@ -81,12 +98,30 @@ jobs:
             --form-string "variables[GITHUB_HEAD_REF]=${PR_REF}" \
             --form-string "variables[GITHUB_REPO]=${REPO}" \
             --form-string "variables[QUICK_MODE]=${QUICK_MODE}" \
-            --output response.json \
-            "${GITLAB_TRIGGER_URL}" || { cat response.json; exit 1; }
+            --output "$response_file" \
+            "${GITLAB_TRIGGER_URL}" || {
+              status=$?
+              # curl exits 22 for HTTP errors. GitLab's message can be a string
+              # or a map of validation errors. Keep it to one bounded log line.
+              if (( status == 22 )); then
+                message=$(jq -sr '
+                  select(length == 1) | .[0].message // empty | tostring
+                  | gsub("[[:cntrl:]]"; " ")
+                ' "$response_file" 2>/dev/null || true)
+                if [[ -n "$message" ]]; then
+                  message=${message//"$GITLAB_TRIGGER_TOKEN"/***}
+                  message=${message//"$GITLAB_TRIGGER_URL"/***}
+                  # The Actions runner recognizes legacy commands anywhere on a line.
+                  message=${message//'##['/'## ['}
+                  printf 'GitLab trigger failed: %s\n' "${message:0:500}" >&2
+                fi
+              fi
+              exit "$status"
+            }
 
           # The eval takes hours and reports back on the PR, so surface the
           # pipeline link here rather than leaving the maintainer to find it.
-          PIPELINE_URL=$(jq -r '.web_url // empty' response.json 2>/dev/null || true)
+          PIPELINE_URL=$(jq -r '.web_url // empty' "$response_file" 2>/dev/null || true)
           echo "Triggered ${PIPELINE_URL:-(pipeline URL not in response)}"
           if [ -n "${PIPELINE_URL}" ]; then
             echo "[GitLab pipeline for PR #${PR_NUMBER}](${PIPELINE_URL})" >> "$GITHUB_STEP_SUMMARY"
