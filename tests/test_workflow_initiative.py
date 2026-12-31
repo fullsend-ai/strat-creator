@@ -193,16 +193,27 @@ def test_stale_ticket_scope_follows_the_run_type(repo):
         strat_freshness.source_rfe(repo, KEY, rfe_run)
 
 
+def _publish_run(data_repo, folder, generated_at, total):
+    run = data_repo / folder
+    entry = {"source_rfe": KEY, "strat_id": KEY, "scores": {"total": total}}
+    for sub, name in (("strat-originals", KEY), ("strat-tasks", KEY), ("strat-reviews", f"{KEY}-review")):
+        (run / sub).mkdir(parents=True)
+        (run / sub / f"{name}.md").write_text("x\n")
+    data = [entry] if generated_at is None else {"generated_at": generated_at, "strategies": [entry]}
+    (run / "pipeline-data.json").write_text(json.dumps(data))
+
+
 def test_the_eval_reads_workflow_runs_latest_first(tmp_path):
     """Workflow runs publish to run-<id>/ (no timestamp in the name); the eval orders them by generated_at."""
     builder = module("initiative_build_dataset", ROOT / "eval/scripts/build_dataset.py")
     for folder, generated_at, total in (("20261101-090000", None, 5), ("run-b", "2026-11-02T08:00:00", 9),
                                         ("run-a", "2026-11-01T08:00:00", 7)):
-        run = tmp_path / folder
-        entry = {"source_rfe": KEY, "strat_id": KEY, "scores": {"total": total}}
-        for sub, name in (("strat-originals", KEY), ("strat-tasks", KEY), ("strat-reviews", f"{KEY}-review")):
-            (run / sub).mkdir(parents=True)
-            (run / sub / f"{name}.md").write_text("x\n")
-        data = [entry] if generated_at is None else {"generated_at": generated_at, "strategies": [entry]}
-        (run / "pipeline-data.json").write_text(json.dumps(data))
+        _publish_run(tmp_path, folder, generated_at, total)
     assert builder.load_latest_triples(str(tmp_path))[KEY]["entry"]["scores"]["total"] == 9
+
+
+def test_the_eval_reads_batch_runs_of_any_year(tmp_path):
+    builder = module("initiative_build_dataset", ROOT / "eval/scripts/build_dataset.py")
+    _publish_run(tmp_path, "20261231-090000", None, 5)
+    _publish_run(tmp_path, "20270101-090000", None, 8)
+    assert builder.load_latest_triples(str(tmp_path))[KEY]["entry"]["scores"]["total"] == 8

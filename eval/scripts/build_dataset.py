@@ -114,7 +114,7 @@ def rfe_num(rfe_key):
 def load_latest_triples(data_repo):
     """Return {rfe_key: dict} for the LATEST run that has a complete on-disk triple."""
     # Timestamped batch runs (20260411-143000/) and Workflow runs (run-<id>/, which publish only).
-    runs = sorted(glob.glob(os.path.join(data_repo, "2026*", "pipeline-data.json"))
+    runs = sorted(glob.glob(os.path.join(data_repo, "20*", "pipeline-data.json"))
                   + glob.glob(os.path.join(data_repo, "run-*", "pipeline-data.json")))
     best = {}
     for pj in runs:
