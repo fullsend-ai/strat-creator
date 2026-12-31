@@ -87,7 +87,7 @@ jobs:
           response_file=$(mktemp)
           trap 'rm -f "$response_file"' EXIT
 
-          curl --fail --silent --show-error \
+          curl --fail-with-body --silent --show-error \
             --connect-timeout 10 \
             --max-time 60 \
             --request POST \
@@ -99,7 +99,25 @@ jobs:
             --form-string "variables[GITHUB_REPO]=${REPO}" \
             --form-string "variables[QUICK_MODE]=${QUICK_MODE}" \
             --output "$response_file" \
-            "${GITLAB_TRIGGER_URL}"
+            "${GITLAB_TRIGGER_URL}" || {
+              status=$?
+              # curl exits 22 for HTTP errors. GitLab's message can be a string
+              # or a map of validation errors. Keep it to one bounded log line.
+              if (( status == 22 )); then
+                message=$(jq -sr '
+                  select(length == 1) | .[0].message // empty | tostring
+                  | gsub("[[:cntrl:]]"; " ")
+                ' "$response_file" 2>/dev/null || true)
+                if [[ -n "$message" ]]; then
+                  message=${message//"$GITLAB_TRIGGER_TOKEN"/***}
+                  message=${message//"$GITLAB_TRIGGER_URL"/***}
+                  # The Actions runner recognizes legacy commands anywhere on a line.
+                  message=${message//'##['/'## ['}
+                  printf 'GitLab trigger failed: %s\n' "${message:0:500}" >&2
+                fi
+              fi
+              exit "$status"
+            }
 
           # The eval takes hours and reports back on the PR, so surface the
           # pipeline link here rather than leaving the maintainer to find it.
