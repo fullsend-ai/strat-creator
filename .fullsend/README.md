@@ -13,8 +13,10 @@ repository do the work.
 
 Requirements: the harnesses pin the Fullsend **0.47.1** sandbox by its
 multi-architecture image digest. Its published Containerfile and OCI build history
-pin Claude Code **2.1.296**, the runtime qualified for these hooks. Runtime hooks and
-the launch guard refuse other versions. Upgrade only after repeating the native
+pin Claude Code **2.1.296**, the runtime qualified for these hooks. Managed runs
+enforce the pinned image; interactive runtime hooks and the launch guard refuse
+runtimes below the qualified minimum and an unknown major, and accept newer 2.x.
+Upgrade the pinned image only after repeating the native
 hook controls; newer versions are not assumed compatible. See the pinned [Containerfile](https://github.com/fullsend-ai/fullsend/blob/v0.47.1/images/sandbox/Containerfile)
 and the runtime's [hook failure policy](https://code.claude.com/docs/en/hooks).
 
