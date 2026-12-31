@@ -4,6 +4,7 @@ agents:
   - source: strat-single/strat-single.yaml
   - source: strat-batch/strat-batch.yaml
   - source: strat-resume/strat-resume.yaml
+  - source: strat-creator-eval/strat-creator-eval.yaml
 allowed_remote_resources:
   - https://raw.githubusercontent.com/fullsend-ai/fullsend/
   - https://raw.githubusercontent.com/fullsend-ai/agents/

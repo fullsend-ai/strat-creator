@@ -1,6 +1,6 @@
 # strat-creator on fullsend
 
-Three [fullsend](https://github.com/fullsend-ai/fullsend) agents run the
+Three production [fullsend](https://github.com/fullsend-ai/fullsend) agents run the
 strategy pipeline (create, refine, push, review) in a sandbox. A Claude Code
 Workflow script holds the sequence. The skills and Python helpers in this
 repository do the work.
@@ -27,7 +27,7 @@ known version mismatch, but a deployment smoke test remains necessary.
 
 This repository provides harnesses, prompts, the plugin and shared helpers.
 Its `.fullsend/config.yaml` is managed by the Fullsend repos manifest. The
-manifest registers the three local strategy agent sources alongside the
+manifest registers local strategy agent sources alongside the
 standard agents and repository settings. Change `repos.yaml` in
 `fullsend-ai/.fullsend` when changing this repository's agent registration.
 The next repos sync will regenerate the managed config. Fullsend's default
@@ -38,6 +38,25 @@ providers.
 deployments. Merge it into their existing configuration, preserving the other
 agents and settings; it is not a complete repository config. The GitLab pipeline
 maintains its own remote single/batch registrations as described below.
+
+## Public evaluation
+
+`strat-creator-eval` runs one dry-run skill per sandbox. The
+[public runner](https://github.com/fullsend-ai/strat-creator-evals) stages the
+case, passes the skill and arguments through `FULLSEND_TASK`, and supplies
+the model and subagent model from the selected suite. The judge stays on
+the host. Both `eval/strat-refine.yaml` and `eval/strat-refine-initiative.yaml`
+use this agent. Each needs a matching dataset.
+
+The post-script copies the refined strategy back to the case workspace so
+the review sandbox can read it. It returns the review to the same workspace
+for scoring. The sandbox uses Fullsend's built-in Vertex provider and has no
+Jira credentials, Jira network policy, or production publication hooks.
+
+After the fleet registration sync, check the evaluated revision with
+`fullsend lint strat-creator-eval --fullsend-dir .fullsend --forge github --offline`.
+Use the public runner's `--validate-only` mode before a paid run. Dispatch
+only trusted revisions because the suite's staging hooks run on the host.
 
 ## How a run works
 

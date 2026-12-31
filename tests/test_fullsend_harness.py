@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FULLSEND = ROOT / ".fullsend"
 EVENTS = ROOT / "tests" / "fixtures" / "fullsend-events"
 AGENTS = ("strat-single", "strat-batch", "strat-resume")
+EVAL_SOURCE = "strat-creator-eval/strat-creator-eval.yaml"
 DEFAULT_ALLOWED_REMOTE_RESOURCES = (
     "https://raw.githubusercontent.com/fullsend-ai/fullsend/",
     "https://raw.githubusercontent.com/fullsend-ai/agents/",
@@ -28,12 +29,14 @@ def test_config_registers_every_harness():
     config = yaml.safe_load((FULLSEND / "config.yaml").read_text())
     expected_sources = {f"{name}/{name}.yaml" for name in AGENTS}
     strategies = [a for a in config["agents"] if a.get("source", "").startswith("strat-")]
-    assert {a["source"] for a in strategies} == expected_sources
-    assert len(strategies) == len(expected_sources)
+    # The fleet sync registers the eval harness after the package lands.
+    sources = [a["source"] for a in strategies]
+    assert set(sources) in (expected_sources, expected_sources | {EVAL_SOURCE})
+    assert len(sources) == len(set(sources))
     assert all(a.get("name", a["source"].split("/")[0]) == a["source"].split("/")[0]
                for a in strategies)
     example = yaml.safe_load((FULLSEND / "fleet-entry.example.yaml").read_text())
-    assert {a["source"] for a in example["agents"]} == expected_sources
+    assert {a["source"] for a in example["agents"]} == expected_sources | {EVAL_SOURCE}
     allowed_remote_resources = config.get("allowed_remote_resources", DEFAULT_ALLOWED_REMOTE_RESOURCES)
     assert set(allowed_remote_resources) <= set(example["allowed_remote_resources"])
     assert "https://raw.githubusercontent.com/fullsend-ai/strat-creator/" in example["allowed_remote_resources"]
