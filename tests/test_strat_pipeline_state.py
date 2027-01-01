@@ -342,3 +342,78 @@ def test_preparation_recovers_captured_review_even_if_original_score_file_is_gon
     before = (repo / "artifacts/strat-reviews/RHAISTRAT-1-review.md").read_bytes()
     assert json.loads(_run(repo, "prepare-reviews").stdout) == {"reviewed": ["RHAISTRAT-1"], "deferred": []}
     assert (repo / "artifacts/strat-reviews/RHAISTRAT-1-review.md").read_bytes() == before
+
+
+def _captured_without_compose(repo, roles):
+    """Issue #166: the review agent captured reports, then skipped compose and publish."""
+    from review_composition_support import composition, prepare
+    _task(repo, "RHAISTRAT-1", "RHAIRFE-1")
+    _run(repo, "record-create")
+    _, events = prepare(repo, "RHAISTRAT-1", "RHAIRFE-1", (2, 2, 1, 2), finish=False)
+    for role in roles:
+        composition.capture(events[role])
+    # Files a previously published run left behind do not stand in for this session's review.
+    (repo / "artifacts/strat-reviews/RHAISTRAT-1-review-summary.md").write_text("Earlier run summary.\n")
+    return repo / "artifacts/strat-reviews/RHAISTRAT-1-review-provenance.json"
+
+
+def _dry_run(repo):
+    path = repo / "tmp/strat-input.json"
+    data = json.loads(path.read_text())
+    data["dry_run"] = True
+    path.write_text(json.dumps(data))
+
+
+def test_record_review_completes_a_skipped_compose_from_captured_reports(repo):
+    from review_composition_support import composition
+    provenance = _captured_without_compose(repo, composition.ROLES)
+    _dry_run(repo)
+    assert not provenance.exists()
+    result = _run(repo, "record-review", "RHAISTRAT-1")
+    assert json.loads(result.stdout) == {"key": "RHAISTRAT-1", "recommendation": "approve",
+                                         "needs_attention": False}
+    assert "composed RHAISTRAT-1 from its captured reviewer reports" in result.stderr
+    assert provenance.is_file()
+    assert (repo / "artifacts/strat-reviews/RHAISTRAT-1-review-comment.md").is_file()
+    progress = json.loads((repo / "tmp/strat-progress.json").read_text())
+    assert progress["review"]["RHAISTRAT-1"]["recommendation"] == "approve"
+    # A repeated call verifies the composed review and changes nothing.
+    before = (repo / "artifacts/strat-reviews/RHAISTRAT-1-review.md").read_bytes()
+    again = _run(repo, "record-review", "RHAISTRAT-1")
+    assert "composed" not in again.stderr
+    assert (repo / "artifacts/strat-reviews/RHAISTRAT-1-review.md").read_bytes() == before
+
+
+@pytest.mark.parametrize("roles", [(), ("feasibility", "testability", "scope")])
+def test_record_review_without_all_captured_reports_names_the_skipped_steps(repo, roles):
+    provenance = _captured_without_compose(repo, roles)
+    _dry_run(repo)
+    review = repo / "artifacts/strat-reviews/RHAISTRAT-1-review.md"
+    before = review.read_bytes()
+    result = _run(repo, "record-review", "RHAISTRAT-1", check=False)
+    assert result.returncode != 0
+    assert "compose was not run" in result.stderr
+    assert "review_composition.py compose RHAISTRAT-1" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not provenance.exists()
+    assert review.read_bytes() == before
+    progress = json.loads((repo / "tmp/strat-progress.json").read_text())
+    assert progress.get("review", {}) == {}
+
+
+def test_record_review_publishes_a_recovered_live_composition(repo, monkeypatch):
+    import argparse
+
+    from review_composition_support import composition
+    _captured_without_compose(repo, composition.ROLES)
+    monkeypatch.chdir(repo)
+    sys.path.insert(0, str(SCRIPT.parent))
+    import publish_review
+    import strat_pipeline_state as state
+    published, verified = [], []
+    monkeypatch.setattr(publish_review, "publish", lambda root, key, **kw: published.append((key, kw)))
+    monkeypatch.setattr(publish_review, "verify_publication", lambda root, key: verified.append(key))
+    state.cmd_record_review(argparse.Namespace(key="RHAISTRAT-1"))
+    assert published == [("RHAISTRAT-1", {"dry_run": False})]
+    assert verified == ["RHAISTRAT-1"]
+    assert json.loads((repo / "tmp/strat-progress.json").read_text())["review"]["RHAISTRAT-1"]

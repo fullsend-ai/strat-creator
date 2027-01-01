@@ -108,18 +108,59 @@ def test_consistent_review_verdicts_can_complete(tmp_path, recommendation, needs
 ])
 def test_invalid_review_verdict_blocks_even_a_claimed_success(tmp_path, recommendation, needs_attention):
     scenario = tmp_path / "bad-verdict.json"
-    scenario.write_text(json.dumps({"responses": _full({"review RHAISTRAT-2": {
-        "key": "RHAISTRAT-2", "recommendation": recommendation, "needs_attention": needs_attention,
-    }})}))
+    bad = {"key": "RHAISTRAT-2", "recommendation": recommendation, "needs_attention": needs_attention}
+    scenario.write_text(json.dumps({"responses": _full({"review RHAISTRAT-2": bad,
+                                                        "reconcile review RHAISTRAT-2": bad})}))
     proc = subprocess.run(["node", str(RUNNER), str(SCRIPT), str(scenario)],
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     assert "review RHAISTRAT-1" in out["calls"]
+    assert out["calls"].count("reconcile review RHAISTRAT-2") == 1
     assert "review RHAISTRAT-2: no result" in out["logs"]
     assert out["error"] and "business completion not verified" in out["error"]
     assert out["result"] is None
 
+
+
+@pytest.mark.parametrize("handoff", [
+    None, {"key": "RHAISTRAT-2"}, {"key": "RHAISTRAT-2", "needs_attention": True},
+    {"key": "RHAISTRAT-1", "recommendation": "revise", "needs_attention": True},
+])
+def test_invalid_review_handoff_is_reconciled_once_by_record_review(tmp_path, handoff):
+    # Issue #166: the review agent skipped compose/publish and returned no
+    # recommendation. record-review recovers the captured reports instead of
+    # failing the whole batch; only that reconcile runs, never the reviewers.
+    out = _run(tmp_path, _full({"review RHAISTRAT-2": handoff, "reconcile review RHAISTRAT-2": {
+        "key": "RHAISTRAT-2", "recommendation": "revise", "needs_attention": True}}))
+    assert out["calls"].count("review RHAISTRAT-2") == 1
+    assert out["calls"].count("reconcile review RHAISTRAT-2") == 1
+    assert out["calls"].count("score RHAISTRAT-2") == 1
+    assert "review RHAISTRAT-2: no result" not in out["logs"]
+    assert out["result"] == _completion()
+    prompt_schema = out["schemas"]["reconcile review RHAISTRAT-2"]
+    assert prompt_schema == out["schemas"]["review RHAISTRAT-2"]
+
+
+def test_reconciled_deferral_is_left_to_the_final_helper(tmp_path):
+    out = _run(tmp_path, _full({"review RHAISTRAT-2": {"key": "RHAISTRAT-2", "needs_attention": True},
+                                "reconcile review RHAISTRAT-2": {"key": "RHAISTRAT-2", "deferred": True}}))
+    assert "review RHAISTRAT-2: no result" not in out["logs"]
+    assert any("review RHAISTRAT-2: deferred" in line for line in out["logs"])
+
+
+@pytest.mark.parametrize("verdict", [_verdict("RHAISTRAT-2"), {"key": "RHAISTRAT-2", "deferred": True}])
+def test_valid_or_deferred_review_handoff_needs_no_reconcile(tmp_path, verdict):
+    out = _run(tmp_path, _full({"review RHAISTRAT-2": verdict}))
+    assert not any(call.startswith("reconcile review") for call in out["calls"])
+    assert "review RHAISTRAT-2: no result" not in out["logs"]
+
+
+def test_verdict_schema_states_when_recommendation_is_required(tmp_path):
+    schema = _run(tmp_path, _full())["schemas"]["review RHAISTRAT-1"]
+    assert schema["required"] == ["key"]  # a deferral carries no recommendation
+    for field in ("recommendation", "needs_attention"):
+        assert "unless deferred" in schema["properties"][field]["description"]
 
 def test_a_failed_push_holds_back_every_refined_review(tmp_path):
     out = _run(tmp_path, _full({"push": None, "write result": {"action": "failed", "check_exit": 0}}))
